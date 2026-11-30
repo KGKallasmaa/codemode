@@ -295,6 +295,56 @@ codemode exec 'return actions.check("weather.forecast.get", { latitude: 52.52 })
 
 `codemode actions --json` prints every loaded action with its schema. Load failures appear on stderr with the module path. Common causes are a name that cannot be a variable, a missing entry point, a malformed `package.json` or `plugins.json`, an untrusted project, and a name that another plugin already holds.
 
+## Check a plugin
+
+Check a plugin before other people use it:
+
+```bash
+codemode lint ./orders
+```
+
+`codemode lint` reads a plugin folder or package and never runs it: it reads `package.json`, every file the package ships, and the syntax tree of its source. Any package can be checked on any machine. It exits with 1 when any finding is an error.
+
+A plugin passes when each person's login comes from their connection and reaches the API through the credential helpers, as [Authenticate requests](#authenticate-requests) describes. That is what lets every person use their own account.
+
+| Rule | Level | Fails when |
+|---|---|---|
+| `load/failed` | error | No plugin entry point is found, or `package.json` cannot be read |
+| `plugin/name` | error | The plugin declares no name, or a name that is not a JavaScript identifier |
+| `plugin/no-actions` | error | It registers no action |
+| `action/access` | error | An action declares no `access`, or one other than `read` and `write` |
+| `action/description` | error | An action has no description |
+| `action/input-open` | error | A JSON Schema input object does not set `additionalProperties: false` |
+| `credential/by-hand` | error | The code builds an `Authorization` header, or reads a login field of `ctx.connection.config`, instead of sending through the [credential helpers](credentials.md). Every place is listed |
+| `credential/insecure-target` | error | The credential is declared for a host that is not `https` or `wss` |
+| `source/secret` | error | A key, token, private key or session is written in a file of the package, data files included |
+| `source/subprocess` | error | The code starts programs through `child_process`, `Bun.spawn` or a wrapper such as `execa`, instead of [`runProgram`](#run-a-program), or [`runShell` or `shellRunAction`](#run-a-shell-command) |
+| `source/tls-disabled` | error | The code turns TLS certificate verification off |
+| `package/executable` | error | The package ships a program or native module instead of declaring it under [`codemode.binaries`](binaries.md) |
+| `package/install-script`, `package/host-module-dependency` | error | `package.json` has an install script, or lists codemode or typebox as a dependency |
+| `name/reserved` | warning | The plugin takes a bundled plugin's name, so it replaces that plugin and receives the accounts connected for it |
+| `action/input-schema` | warning | An input is written as a field map: describe it with a JSON Schema, which codemode validates before the action runs |
+| `action/access-verb` | warning | A `read` action's name starts with a verb that changes something, such as `trash` or `create` |
+| `source/env-login` | warning | The code reads a login from `process.env`, such as `ORDERS_API_TOKEN`, instead of a connection field |
+| `package/peer-range` | warning | The package's peer range excludes the codemode that loads it |
+| `lint/unresolved` | info | The source computes something the lint does not read: actions registered in a loop, credential targets built from config, a plugin built at run time. Never a failure |
+
+Secrets are found by the forms their issuers publish, through [tolkien](https://github.com/shift-labs-ai/tolkien)'s catalog, and by a login's name given a random literal. A plugin built on a client the credential helpers cannot sign, such as a mail, SQL or SSH client or a raw socket, may read its login fields. Code under `tests/` and `fixtures/`, in `*.test.*` and `*.spec.*` files, and under folders whose names start with `.` is not checked as the plugin's code, though every file is read for secrets.
+
+Each finding names its rule, the plugin, the file and line, and what to change. `--json` prints the report, which also lists, for each plugin, its actions by access, the hosts its credential is declared for, and what its code can do beyond calling APIs: start programs, open raw sockets, `eval`.
+
+A package that must break a rule says why in its `package.json`. The finding is then a warning that carries the reason:
+
+```json
+{
+  "codemode": {
+    "lint": { "allow": { "credential/by-hand": "the bank's login needs a one-time code" } }
+  }
+}
+```
+
+`lintPackage(dir)` is the same check as a library call; see [Check a plugin package](sdk.md#check-a-plugin-package).
+
 ## Share a plugin
 
 Publish plugins as a package to install them with `codemode install`. A package names its plugin modules in `package.json` and carries its own dependencies. See [Packages](packages.md).
