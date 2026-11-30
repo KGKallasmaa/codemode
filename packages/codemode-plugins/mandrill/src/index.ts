@@ -4,6 +4,7 @@ import {
   type CodemodePluginAPI,
 } from "@shiftlabs/codemode";
 import { mandrillCredential } from "./credentials.js";
+import * as t from "typebox";
 
 /** Every Mandrill call is a JSON POST to `<endpoint>.json`. */
 function apiRequest(
@@ -46,7 +47,7 @@ export default function mandrill(rl: CodemodePluginAPI) {
     if (p.text) message.text = p.text;
     if (p.bccAddress) message.bcc_address = p.bccAddress;
     if (p.tags)
-      message.tags = (p.tags as string).split(",").map((t) => t.trim());
+      message.tags = (p.tags as string).split(",").map((tag) => tag.trim());
     if (p.subaccount) message.subaccount = p.subaccount;
     if (p.trackOpens !== undefined) message.track_opens = p.trackOpens;
     if (p.trackClicks !== undefined) message.track_clicks = p.trackClicks;
@@ -78,82 +79,42 @@ export default function mandrill(rl: CodemodePluginAPI) {
   }
 
   const messageInputSchema = {
-    fromEmail: { type: "string" as const, required: true },
-    toEmail: {
-      type: "string" as const,
-      required: true,
-      description: "Comma-separated recipient emails",
-    },
-    fromName: { type: "string" as const, required: false },
-    subject: { type: "string" as const, required: false },
-    html: {
-      type: "string" as const,
-      required: false,
-      description: "HTML body",
-    },
-    text: {
-      type: "string" as const,
-      required: false,
-      description: "Plain text body",
-    },
-    bccAddress: { type: "string" as const, required: false },
-    tags: {
-      type: "string" as const,
-      required: false,
-      description: "Comma-separated tags",
-    },
-    subaccount: { type: "string" as const, required: false },
-    trackOpens: { type: "boolean" as const, required: false },
-    trackClicks: { type: "boolean" as const, required: false },
-    autoText: { type: "boolean" as const, required: false },
-    autoHtml: { type: "boolean" as const, required: false },
-    inlineCss: { type: "boolean" as const, required: false },
-    important: { type: "boolean" as const, required: false },
-    preserveRecipients: { type: "boolean" as const, required: false },
-    urlStripQs: { type: "boolean" as const, required: false },
-    viewContentLink: { type: "boolean" as const, required: false },
-    async: { type: "boolean" as const, required: false },
-    ipPool: { type: "string" as const, required: false },
-    trackingDomain: { type: "string" as const, required: false },
-    signingDomain: { type: "string" as const, required: false },
-    returnPathDomain: { type: "string" as const, required: false },
-    googleAnalyticsCampaign: { type: "string" as const, required: false },
-    googleAnalyticsDomains: {
-      type: "string" as const,
-      required: false,
-      description: "Comma-separated domains",
-    },
-    mergeVars: {
-      type: "array" as const,
-      required: false,
-      description: "Array of {name, content} objects",
-    },
-    metadata: {
-      type: "object" as const,
-      required: false,
-      description: "Key-value metadata",
-    },
-    headers: {
-      type: "object" as const,
-      required: false,
-      description: "Extra headers",
-    },
-    attachments: {
-      type: "array" as const,
-      required: false,
-      description: "Array of {type, name, content} (content is base64)",
-    },
-    sendAt: {
-      type: "string" as const,
-      required: false,
-      description: "UTC datetime YYYY-MM-DD HH:mm:ss",
-    },
+    fromEmail: t.String(),
+    toEmail: t.String({ description: "Comma-separated recipient emails" }),
+    fromName: t.Optional(t.String()),
+    subject: t.Optional(t.String()),
+    html: t.Optional(t.String({ description: "HTML body" })),
+    text: t.Optional(t.String({ description: "Plain text body" })),
+    bccAddress: t.Optional(t.String()),
+    tags: t.Optional(t.String({ description: "Comma-separated tags" })),
+    subaccount: t.Optional(t.String()),
+    trackOpens: t.Optional(t.Boolean()),
+    trackClicks: t.Optional(t.Boolean()),
+    autoText: t.Optional(t.Boolean()),
+    autoHtml: t.Optional(t.Boolean()),
+    inlineCss: t.Optional(t.Boolean()),
+    important: t.Optional(t.Boolean()),
+    preserveRecipients: t.Optional(t.Boolean()),
+    urlStripQs: t.Optional(t.Boolean()),
+    viewContentLink: t.Optional(t.Boolean()),
+    async: t.Optional(t.Boolean()),
+    ipPool: t.Optional(t.String()),
+    trackingDomain: t.Optional(t.String()),
+    signingDomain: t.Optional(t.String()),
+    returnPathDomain: t.Optional(t.String()),
+    googleAnalyticsCampaign: t.Optional(t.String()),
+    googleAnalyticsDomains: t.Optional(t.String({ description: "Comma-separated domains" })),
+    mergeVars: t.Optional(t.Array(t.Unknown(), { description: "Array of {name, content} objects" })),
+    metadata: t.Optional(t.Record(t.String(), t.Unknown(), { description: "Key-value metadata" })),
+    headers: t.Optional(t.Record(t.String(), t.Unknown(), { description: "Extra headers" })),
+    attachments: t.Optional(t.Array(t.Unknown(), { description: "Array of {type, name, content} (content is base64)" })),
+    sendAt: t.Optional(t.String({ description: "UTC datetime YYYY-MM-DD HH:mm:ss" })),
   };
 
   rl.registerAction("message.sendHtml", {
     access: "write",
     description: "Send an email with HTML/text content via Mandrill",
-    inputSchema: messageInputSchema,
+    inputSchema: t.Object(messageInputSchema, { additionalProperties: false }),
     async execute(input, ctx) {
       const p = input as Record<string, unknown>;
       const body: Record<string, unknown> = {
@@ -168,14 +129,13 @@ export default function mandrill(rl: CodemodePluginAPI) {
   rl.registerAction("message.sendTemplate", {
     access: "write",
     description: "Send an email using a Mandrill template",
-    inputSchema: {
-      templateName: {
-        type: "string",
-        required: true,
-        description: "Template slug",
+    inputSchema: t.Object(
+      {
+        templateName: t.String({ description: "Template slug" }),
+        ...messageInputSchema,
       },
-      ...messageInputSchema,
-    },
+      { additionalProperties: false },
+    ),
     async execute(input, ctx) {
       const p = input as Record<string, unknown>;
       const body: Record<string, unknown> = {

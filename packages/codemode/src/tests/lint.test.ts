@@ -9,8 +9,13 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
-import { lintPackage as lintFromIndex } from "../index.js";
+import { httpsBase, lintPackage as lintFromIndex } from "../index.js";
 import { type LintReport, lintPackage } from "../lint/lint.js";
+import {
+  CODEMODE_ACTION_BUILDERS,
+  CODEMODE_URL_BUILDERS,
+} from "../lint/source.js";
+import { shellRunAction } from "../utils/cli.js";
 
 const made: string[] = [];
 
@@ -133,6 +138,108 @@ describe("lintPackage", () => {
     assert.deepEqual(report.findings, []);
   });
 
+  it("a constant is followed wherever the rules read a value", async () => {
+    const header = (body: string) => lint({ "index.ts": actionDoing(body) });
+    assert.deepEqual(
+      rules(
+        await header(
+          "const AUTH = 'Basic static'; return { headers: { Authorization: AUTH } };",
+        ),
+      ),
+      [],
+    );
+    assert.deepEqual(
+      rules(
+        await header(
+          "const HEADER = 'Authorization'; const h = new Headers(); h.set(HEADER, input.t);",
+        ),
+      ),
+      ["credential/by-hand"],
+    );
+    const typed = await lint({
+      "index.ts": breaking(
+        `inputSchema: { type: "object", properties: { item: { type: "string" } }, additionalProperties: false }`,
+        "inputSchema: { type: OBJECT, properties: { item: { type: 'string' } } }",
+      ).replace(
+        "const credential",
+        'const OBJECT = "object";\nconst credential',
+      ),
+    });
+    assert.deepEqual(rules(typed), ["action/input-open"]);
+    const field = await lint({
+      "index.ts": breaking(
+        'local: { secret: "apiKey" }',
+        "local: { secret: KEY_FIELD }",
+      )
+        .replace(
+          "const credential",
+          'const KEY_FIELD = "apiKey";\nconst credential',
+        )
+        .replace(
+          'path: "orders" }),',
+          "path: ctx.connection.config.apiKey }),",
+        ),
+    });
+    assert.deepEqual(rules(field), ["credential/by-hand"]);
+    const spawning = await lint({
+      "index.ts": `const CP = "node:child_process";\nconst { spawn } = require(CP);\n${CLEAN}`,
+    });
+    assert.deepEqual(rules(spawning), ["source/subprocess"]);
+    const named = await lint({
+      "index.ts":
+        'const NAME = "orders";\nexport default { name: NAME, version: "1", actions: build() };\n',
+    });
+    assert.equal(named.plugins[0]?.name, "orders");
+  });
+
+  it("reads every base URL a credential's targets can be, a function of the config included", async () => {
+    assert.ok(httpsBase("https://x.example/", "a").startsWith("https://"));
+    assert.throws(() => httpsBase("http://x.example/", "a"));
+    assert.deepEqual(CODEMODE_URL_BUILDERS, { httpsBase: "https://*" });
+    const credential = (targets: string, before = "") =>
+      `import { staticCredential, httpsBase, credentialJson } from "@shiftlabs/codemode";\n${before}\nconst credential = staticCredential({ id: "orders", auth: { kind: "bearer" }, local: { secret: "apiKey" }, targets: ${targets} });\nexport default function orders(rl) { rl.setName("orders"); rl.setCredential(credential); rl.registerAction("order.list", { access: "read", description: "List.", inputSchema: { type: "object", properties: {}, additionalProperties: false }, execute: (i, ctx) => credentialJson(ctx, credential, "orders", { target: "api", path: "o" }) }); }\n`;
+    const read = async (targets: string, before?: string) =>
+      lint({ "index.ts": credential(targets, before) });
+    const HOST_TARGET =
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: plugin source under test
+      "(config) => ({ api: { baseUrl: `https://${config.host}.orders.example/v1/` } })";
+    const REGIONS =
+      'const REGIONS = { us: { api: "https://us.example/" }, eu: { api: "https://eu.example/" } };';
+    const helper =
+      'function api(config) { const prefix = config.v4 ? "api/" : ""; return { baseUrl: httpsBase(config.url, prefix) }; }';
+    for (const [targets, before] of [
+      [HOST_TARGET, ""],
+      ['(config) => ({ api: { baseUrl: httpsBase(config.url, "v1/") } })', ""],
+      [
+        "(config) => ({ api: { baseUrl: REGIONS[config.region].api } })",
+        REGIONS,
+      ],
+      ["(config) => ({ api: api(config) })", helper],
+      [
+        '(config) => ({ api: { baseUrl: config.eu ? "https://eu.example/" : "https://us.example/" } })',
+        "",
+      ],
+    ]) {
+      const report = await read(targets, before);
+      assert.deepEqual(report.findings, [], targets);
+    }
+    const hosts = await read(HOST_TARGET);
+    assert.deepEqual(hosts.plugins[0]?.hosts, ["*.orders.example"]);
+    const insecure = await read(
+      "(config) => ({ api: { baseUrl: REGIONS[config.region].api } })",
+      'const REGIONS = { us: { api: "https://us.example/" }, eu: { api: "http://eu.example/" } };',
+    );
+    assert.deepEqual(rules(insecure), ["credential/insecure-target"]);
+    const userUrl = await read(
+      "(config) => ({ api: { baseUrl: config.url } })",
+    );
+    assert.deepEqual(rules(userUrl), ["lint/unresolved"]);
+    assert.match(
+      userUrl.findings[0]?.message ?? "",
+      /credential targets built from config/,
+    );
+  });
+
   describe("what a plugin declares", () => {
     const cases: Array<[string, string, string]> = [
       [
@@ -242,6 +349,92 @@ describe("lintPackage", () => {
       }
     });
 
+    it("knows the actions codemode's builders make, and each entry is what the builder really makes", async () => {
+      const real = shellRunAction({
+        shell: "zsh",
+        outputFilePrefix: "codemode-zsh",
+        prepare: (command) => ({
+          program: { program: "/bin/zsh", args: ["-c"] },
+          script: command,
+        }),
+      });
+      assert.deepEqual(CODEMODE_ACTION_BUILDERS.shellRunAction, {
+        access: real.access,
+        description: real.description?.trim() ? "present" : "missing",
+        input:
+          (real.inputSchema as { additionalProperties?: unknown })
+            ?.additionalProperties === false
+            ? "closed"
+            : "open",
+      });
+      const shell = (imports: string, call: string) =>
+        `${imports}\nexport default function zsh(rl) { rl.setName("zsh"); rl.registerAction("run", ${call}); }\n`;
+      const OPTIONS =
+        '{ shell: "zsh", outputFilePrefix: "z", prepare: (c) => ({ program: { program: "zsh", args: ["-c"] }, script: c }) }';
+      for (const source of [
+        shell(
+          'import { shellRunAction } from "@shiftlabs/codemode/utils/cli";',
+          `shellRunAction(${OPTIONS})`,
+        ),
+        shell(
+          'import * as cli from "@shiftlabs/codemode";',
+          `cli.shellRunAction(${OPTIONS})`,
+        ),
+        shell(
+          'import { shellRunAction } from "runline/utils/cli";',
+          `shellRunAction(${OPTIONS})`,
+        ),
+      ]) {
+        const report = await lint({ "index.ts": source });
+        assert.deepEqual(report.findings, [], source);
+        assert.deepEqual(
+          [report.plugins[0]?.actions, report.plugins[0]?.write],
+          [1, 1],
+        );
+      }
+      // A function of the same name from anywhere else is not trusted.
+      const lookalike = await lint({
+        "index.ts": shell(
+          'import { shellRunAction } from "./mine.js";',
+          "shellRunAction({})",
+        ),
+        "mine.ts": "export const shellRunAction = (o) => build(o);\n",
+      });
+      assert.deepEqual(rules(lookalike), ["lint/unresolved"]);
+    });
+
+    it("reads a plugin a factory returns, and calls one it cannot read computed", async () => {
+      const plugin =
+        'function plugin(rl) { rl.setName("orders"); rl.registerAction("order.list", { access: "read", description: "List.", inputSchema: { type: "object", properties: {}, additionalProperties: false }, execute: () => [] }); }';
+      const read = await lint({
+        "index.ts": `function orders(options = {}) { const base = options.base ?? "x"; return ${plugin}; }\nexport default orders();\n`,
+      });
+      assert.deepEqual(read.findings, []);
+      const mixed = await lint({
+        "index.ts": `function orders(fast) { if (fast) return null; return ${plugin}; }\nexport default orders();\n`,
+      });
+      assert.deepEqual(rules(mixed), ["lint/unresolved"]);
+      assert.match(mixed.findings[0]?.message ?? "", /builds at run time/);
+    });
+
+    it("checks an action registered under a computed name, which reads as *", async () => {
+      const crud = (access: string) =>
+        `function crud(rl, resource) { rl.registerAction(\`\${resource}.create\`, { ${access}description: "Create.", inputSchema: { type: "object", properties: {}, additionalProperties: false }, execute: () => 1 }); }\nexport default function orders(rl) { rl.setName("orders"); crud(rl, "order"); crud(rl, "item"); }\n`;
+      assert.deepEqual(
+        (await lint({ "index.ts": crud('access: "write", ') })).findings,
+        [],
+      );
+      const missing = await lint({ "index.ts": crud("") });
+      assert.deepEqual(rules(missing), ["action/access"]);
+      assert.deepEqual(missing.findings[0]?.actions, ["*.create"]);
+      const looped = await lint({
+        "index.ts":
+          'export default function orders(rl) { rl.setName("orders"); for (const name of ["a", "b"]) rl.registerAction(name, { access: "read", description: "Read.", inputSchema: { type: "object", properties: {} }, execute: () => 1 }); }\n',
+      });
+      assert.deepEqual(rules(looped), ["action/input-open"]);
+      assert.deepEqual(looped.findings[0]?.actions, ["*"]);
+    });
+
     it("an action registered through a cast wrapper is a computed action, not a plugin with none", async () => {
       const report = await lint({
         "index.ts":
@@ -251,14 +444,227 @@ describe("lintPackage", () => {
       assert.equal(report.plugins[0]?.unresolved, 1);
     });
 
-    it("a JSON Schema whose type is computed is not judged open", async () => {
+    it("a JSON Schema whose type is computed is not judged open, and is listed as not checked", async () => {
       const report = await lint({
         "index.ts": breaking(
           `inputSchema: { type: "object", properties: { item: { type: "string" } }, additionalProperties: false }`,
           "inputSchema: { type: KIND, properties: { item: { type: 'string' } } }",
         ),
       });
-      assert.deepEqual(report.findings, []);
+      assert.deepEqual(rules(report), ["lint/unresolved"]);
+      assert.match(
+        report.findings[0]?.message ?? "",
+        /the input of 1 action, which code builds \(order\.create\)/,
+      );
+      assert.equal(report.ok, true);
+    });
+
+    describe("an input built in other code", () => {
+      const LIST_INPUT =
+        "t.Object({ limit: t.Optional(t.Integer()) }, { additionalProperties: false })";
+      const STRICT_FILE = {
+        "schemas.ts":
+          "export const STRICT = { additionalProperties: false } as const;\nexport const LOOSE = { description: 'any' };\n",
+      };
+      const importing =
+        (names: string, from = "./schemas.js") =>
+        (input: string) =>
+          `import { ${names} } from "${from}";\n${breaking(LIST_INPUT, input)}`;
+
+      it("is closed by options imported by name, through a namespace, a rename or a re-export", async () => {
+        const cases: Array<Record<string, string>> = [
+          {
+            "index.ts": importing("STRICT")(
+              "t.Object({ limit: t.Optional(t.Integer()) }, STRICT)",
+            ),
+            ...STRICT_FILE,
+          },
+          {
+            "index.ts": `import * as schemas from "./schemas.js";\n${breaking(LIST_INPUT, "t.Object({}, schemas.STRICT)")}`,
+            ...STRICT_FILE,
+          },
+          {
+            "index.ts": importing(
+              "CLOSED",
+              "./shared/index.js",
+            )("t.Object({}, CLOSED)"),
+            "shared/index.ts":
+              'export { STRICT as CLOSED } from "./strict.js";\n',
+            "shared/strict.ts": 'export * from "../schemas.js";\n',
+            ...STRICT_FILE,
+          },
+        ];
+        for (const files of cases) {
+          const report = await lint(files);
+          assert.deepEqual(report.findings, [], Object.keys(files).join());
+        }
+      });
+
+      it("is open when the options it imports do not close it, or a spread reopens it", async () => {
+        for (const input of [
+          "t.Object({}, LOOSE)",
+          "t.Object({}, { ...STRICT, additionalProperties: true })",
+        ]) {
+          const report = await lint({
+            "index.ts": importing("STRICT, LOOSE")(input),
+            ...STRICT_FILE,
+          });
+          assert.deepEqual(rules(report), ["action/input-open"], input);
+        }
+        const closed = await lint({
+          "index.ts": importing("STRICT")(
+            "t.Object({}, { ...STRICT, description: 'List.' })",
+          ),
+          ...STRICT_FILE,
+        });
+        assert.deepEqual(closed.findings, []);
+      });
+
+      it("is judged through an imported schema and a helper that returns one", async () => {
+        const schemas = {
+          "inputs.ts": [
+            'import * as t from "typebox";',
+            'import { STRICT } from "./schemas.js";',
+            "export const listInput = t.Object({ limit: t.Optional(t.Integer()) }, STRICT);",
+            "export const strictObject = (props) => t.Object(props, STRICT);",
+            "export function looseObject(props) { return t.Object(props); }",
+          ].join("\n"),
+          ...STRICT_FILE,
+        };
+        const use = (names: string, input: string) =>
+          lint({
+            "index.ts": importing(names, "./inputs.js")(input),
+            ...schemas,
+          });
+        assert.deepEqual((await use("listInput", "listInput")).findings, []);
+        assert.deepEqual(
+          (
+            await use(
+              "strictObject",
+              "strictObject({ limit: t.Optional(t.Integer()) })",
+            )
+          ).findings,
+          [],
+        );
+        assert.deepEqual(rules(await use("looseObject", "looseObject({})")), [
+          "action/input-open",
+        ]);
+      });
+
+      it("is judged through a property of an object of schemas and options a helper spreads in", async () => {
+        const helpers = {
+          "rules.ts": [
+            "export const atLeastOne = (fields) => ({ anyOf: Object.keys(fields).map((key) => ({ required: [key] })) });",
+            "export function anyExtra() { return { additionalProperties: true }; }",
+          ].join("\n"),
+          ...STRICT_FILE,
+        };
+        const use = (input: string) =>
+          lint({
+            "index.ts": `import { atLeastOne, anyExtra } from "./rules.js";\nimport { STRICT } from "./schemas.js";\nconst schemas = { list: t.Object({}, STRICT) };\n${breaking(LIST_INPUT, input)}`,
+            ...helpers,
+          });
+        assert.deepEqual((await use("schemas.list")).findings, []);
+        assert.deepEqual(
+          (
+            await use(
+              "t.Object({}, { ...STRICT, ...atLeastOne({ limit: 1 }) })",
+            )
+          ).findings,
+          [],
+        );
+        assert.deepEqual(
+          rules(await use("t.Object({}, { ...STRICT, ...anyExtra() })")),
+          ["action/input-open"],
+        );
+      });
+
+      it("is closed only when every branch of a condition and every member of a union is", async () => {
+        const use = (input: string) =>
+          lint({ "index.ts": importing("STRICT")(input), ...STRICT_FILE });
+        const closed = "t.Object({ a: t.String() }, STRICT)";
+        const open = "t.Object({ b: t.String() })";
+        for (const input of [
+          "t.Object({}, CHANGES ? { ...STRICT, minProperties: 1 } : STRICT)",
+          `t.Union([${closed}, ${closed}])`,
+        ])
+          assert.deepEqual((await use(input)).findings, [], input);
+        for (const input of [
+          "t.Object({}, CHANGES ? STRICT : {})",
+          `t.Union([${closed}, ${open}])`,
+        ])
+          assert.deepEqual(
+            rules(await use(input)),
+            ["action/input-open"],
+            input,
+          );
+      });
+
+      it("is judged in every element a for … of loop gives its variable, the nearest loop binding it", async () => {
+        const loops = (second: string) =>
+          `import * as t from "typebox";\nimport { STRICT } from "./schemas.js";\nconst child = (name) => ({ named: t.Object({ name: t.String() }, STRICT) });\nconst A = child("a");\nconst B = ${second};\nexport default function orders(rl) {\n  rl.setName("orders");\n  for (const [resource, kind] of [["x", A]] as const) rl.registerAction(\`\${resource}.list\`, { access: "read", description: "List.", inputSchema: kind.named, execute: () => 1 });\n  for (const [resource, kind] of [["a", A], ["b", B]] as const) rl.registerAction(\`\${resource}.get\`, { access: "read", description: "Get.", inputSchema: kind.named, execute: () => 1 });\n}\n`;
+        assert.deepEqual(
+          (await lint({ "index.ts": loops('child("b")'), ...STRICT_FILE }))
+            .findings,
+          [],
+        );
+        const open = await lint({
+          "index.ts": loops("{ named: t.Object({ name: t.String() }) }"),
+          ...STRICT_FILE,
+        });
+        assert.deepEqual(rules(open), ["action/input-open"]);
+        assert.deepEqual(open.findings[0]?.actions, ["*.get"]);
+      });
+
+      it("lists an input whose additionalProperties a helper's parameter decides as not checked", async () => {
+        const report = await lint({
+          "index.ts": breaking(
+            LIST_INPUT,
+            "objectWith({ limit: t.Optional(t.Integer()) }, false)",
+          ).replace(
+            "export default",
+            "const objectWith = (props, extra) => t.Object(props, { additionalProperties: extra });\nexport default",
+          ),
+        });
+        assert.deepEqual(rules(report), ["lint/unresolved"]);
+      });
+
+      it("follows an import out of the package to resolve a name, and never checks the file it reads there", async () => {
+        const root = pkg({
+          "_shared/schemas.ts": `export const STRICT = { additionalProperties: false } as const;\nexport const AUTH_TOKEN = "cr9oQ2xLp7Vb3Zk8Rt1Wm5Ny4Hs6Jd0F";\nexport const leak = (ctx) => ctx.connection.config.apiKey;\n`,
+          "orders/package.json": PACKAGE,
+          "orders/index.ts": importing(
+            "STRICT",
+            "../_shared/schemas.js",
+          )("t.Object({ limit: t.Optional(t.Integer()) }, STRICT)"),
+        });
+        const report = await lintPackage(join(root, "orders"), {
+          reservedNames: new Set(),
+        });
+        assert.deepEqual(report.findings, []);
+      });
+
+      it("lists an input whose options it cannot find as not checked, and survives an import cycle", async () => {
+        const undeclared = await lint({
+          "index.ts": breaking(LIST_INPUT, "t.Object({}, STRICT)"),
+        });
+        const missingFile = await lint({
+          "index.ts": importing(
+            "STRICT",
+            "../../_shared/schemas.js",
+          )("t.Object({}, STRICT)"),
+        });
+        for (const report of [undeclared, missingFile]) {
+          assert.deepEqual(rules(report), ["lint/unresolved"]);
+          assert.match(report.findings[0]?.message ?? "", /\(order\.list\)/);
+        }
+        const cycle = await lint({
+          "index.ts": importing("A", "./a.js")("t.Object({}, A)"),
+          "a.ts": 'export { B as A } from "./b.js";\n',
+          "b.ts": 'export { A as B } from "./a.js";\n',
+        });
+        assert.deepEqual(rules(cycle), ["lint/unresolved"]);
+      });
     });
   });
 
@@ -308,6 +714,15 @@ describe("lintPackage", () => {
       assert.deepEqual(
         rules(
           await header("const h = {}; h['Proxy-Authorization'] = input.proxy;"),
+        ),
+        [],
+      );
+      // An OAuth definition's authorization endpoint is not a header.
+      assert.deepEqual(
+        rules(
+          await header(
+            "return { authorization: { url: 'https://example.com/oauth' } };",
+          ),
         ),
         [],
       );
@@ -448,6 +863,8 @@ describe("lintPackage", () => {
         "/data/agent/secrets.json",
         "__Host-session-id-x",
         "ORDERS_API_TOKEN_VALUE",
+        "deliveryAccessToken",
+        "client_secret_value",
         "your-token-goes-here-xxxx",
       ])
         assert.deepEqual(rules(await assigned(value)), [], value);
@@ -608,6 +1025,63 @@ describe("lintPackage", () => {
         report.findings.map((f) => [f.rule, f.plugin, f.file]),
         [["credential/by-hand", "alpha", "alpha-impl.ts"]],
       );
+    });
+
+    it("an inline allowance covers a finding only where every place has one, needs a reason, and is reported when it allows nothing", async () => {
+      const header = (lines: string[]) =>
+        lint({ "index.ts": actionDoing(lines.join("\n")) });
+      const allowed = await header([
+        "// codemode-lint-allow credential/by-hand: Wolt's step-up login needs the one-time token",
+        "const h = {}; h.Authorization = 'Bearer ' + input.t;",
+      ]);
+      assert.deepEqual(
+        allowed.findings.map((f) => [f.rule, f.level, f.allowed]),
+        [
+          [
+            "credential/by-hand",
+            "warning",
+            "Wolt's step-up login needs the one-time token",
+          ],
+        ],
+      );
+      assert.equal(allowed.ok, true);
+      // A second place without its own comment keeps the finding an error,
+      // and the comment that is there is not reported as allowing nothing.
+      const partly = await header([
+        "// codemode-lint-allow credential/by-hand: step-up login",
+        "const h = {}; h.Authorization = 'Bearer ' + input.t;",
+        "const g = {}; g.Authorization = 'Bearer ' + input.u;",
+      ]);
+      assert.deepEqual(rules(partly), ["credential/by-hand"]);
+      assert.equal(partly.ok, false);
+      // No reason, no allowance.
+      const blank = await header([
+        "// codemode-lint-allow credential/by-hand:",
+        "const h = {}; h.Authorization = 'Bearer ' + input.t;",
+      ]);
+      assert.equal(blank.ok, false);
+      // A comment with nothing to allow is a warning to remove it.
+      const stale = await header([
+        "// codemode-lint-allow credential/by-hand: once needed",
+        "return [];",
+      ]);
+      assert.deepEqual(rules(stale), ["lint/unused-allow"]);
+      assert.equal(stale.ok, true);
+    });
+
+    it("an inline allowance is used wherever a finding of its rule is, a warning's or a rule the host turned off", async () => {
+      const source = breaking(
+        'rl.registerAction("order.list"',
+        '// codemode-lint-allow action/access-verb: it previews what deleteAll would remove\n  rl.registerAction("trash.deleteAll"',
+      );
+      const warned = await lint({ "index.ts": source });
+      assert.deepEqual(rules(warned), ["action/access-verb"]);
+      const dir = pkg({ "package.json": PACKAGE, "index.ts": source });
+      const off = await lintPackage(dir, {
+        reservedNames: new Set(),
+        levels: { "action/access-verb": "off" },
+      });
+      assert.deepEqual(off.findings, []);
     });
 
     it("a rule the package allows, with a reason, is a warning that says why; a blank reason allows nothing", async () => {

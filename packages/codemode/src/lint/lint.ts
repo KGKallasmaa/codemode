@@ -1,4 +1,5 @@
-import { join, posix, relative, resolve } from "node:path";
+import { existsSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { bundledPluginNames } from "../packages/manager.js";
 import { readPackageManifest } from "../packages/manifest.js";
 import { accessProblem, writeVerbOf } from "./access.js";
@@ -7,12 +8,20 @@ import {
   installScripts,
   type PackageJson,
   packageFiles,
+  packagePath,
   readJson,
+  SOURCE_FILE,
   textOf,
 } from "./files.js";
 import { isLoginName } from "./names.js";
 import { secretsIn } from "./secrets.js";
-import { readSource, type SourceFacts } from "./source.js";
+import {
+  type LintAllow,
+  parseSource,
+  readSource,
+  type SourceFacts,
+  type SourceModule,
+} from "./source.js";
 
 /** `info` says what was not checked; it never fails a package. */
 export type LintLevel = "error" | "warning" | "info";
@@ -143,9 +152,11 @@ function packageOf(module: string): string {
  * Check a plugin package against what a plugin must be to run for other
  * people, by reading it: its package.json, every file it ships, and the
  * syntax tree of its source. No code of the package is loaded or run, so
- * any package can be checked anywhere. What the source computes at run
- * time (actions registered in a loop, targets built from config) is not
- * read, and the report says so with an `info` finding.
+ * any package can be checked anywhere. A value is followed to where it
+ * is written, across the package's files and the files its imports reach.
+ * What the source computes at run time (actions registered in a loop,
+ * targets built from config, an input no read can follow) is not read,
+ * and the report says so with an `info` finding.
  */
 export async function lintPackage(
   packageDir: string,
@@ -170,7 +181,7 @@ export async function lintPackage(
     manifest = readPackageManifest(dir, dir);
   } catch (error) {
     add({ rule: "load/failed", level: "error", message: messageOf(error) });
-    return report(findings, [], allowances(pkg), options.levels);
+    return report(findings, [], allowances(pkg), [], options.levels);
   }
   for (const module of manifest.bundledHostModules)
     add({
@@ -199,9 +210,9 @@ export async function lintPackage(
       });
   }
 
-  const sources = new Map<string, SourceFacts>();
+  const modules = new Map<string, SourceModule>();
   for (const file of files) {
-    const text = textOf(file);
+    const text = textOf(file.absolute);
     if (text === undefined) continue;
     for (const hit of await secretsIn(text))
       add({
@@ -212,13 +223,15 @@ export async function lintPackage(
         message: `Remove ${hit.what} from ${file.path}; a login belongs in a connection field the user fills`,
       });
     if (file.source && !file.test && !file.hidden)
-      sources.set(file.path, await readSource(file.path, text));
+      modules.set(file.path, await parseSource(file.path, text));
   }
+  // Every file is parsed before any is read, so a read can follow an import.
+  await linkModules(dir, modules);
+  const sources = new Map<string, SourceFacts>();
+  for (const [path, module] of modules) sources.set(path, readSource(module));
 
-  const entries = manifest.pluginPaths.map((path) =>
-    relative(dir, path).split("\\").join("/"),
-  );
-  const owners = attribute(entries, sources);
+  const entries = manifest.pluginPaths.map((path) => packagePath(dir, path));
+  const owners = attribute(entries, sources, modules);
   const plugins: LintedPlugin[] = [];
   for (const entry of entries) {
     const own = [...sources.values()].filter((facts) =>
@@ -233,7 +246,10 @@ export async function lintPackage(
   if (loose.length)
     checkSource(undefined, loose, credentialFieldsOf(loose), add);
 
-  return report(findings, plugins, allowances(pkg), options.levels);
+  const inline = [...sources.values()].flatMap((facts) =>
+    facts.allows.map((allow) => ({ ...allow, file: facts.file })),
+  );
+  return report(findings, plugins, allowances(pkg), inline, options.levels);
 }
 
 /** One plugin: its declarations, its actions, and the source rules over its files. */
@@ -307,6 +323,14 @@ function checkPlugin(
   if (unresolved)
     unreadable.push(
       `${count(unresolved, "action")} registered by computed code`,
+    );
+  const unread = actions.filter((a) => a.input === "unknown");
+  if (unread.length)
+    unreadable.push(
+      `the input of ${count(unread.length, "action")}, which code builds (${unread
+        .slice(0, 3)
+        .map((a) => a.name)
+        .join(", ")}${unread.length > 3 ? ", …" : ""})`,
     );
   if (objectForm) unreadable.push("the actions of its object export");
   if (delegated)
@@ -548,6 +572,7 @@ function checkSource(
 function attribute(
   entries: string[],
   sources: Map<string, SourceFacts>,
+  modules: Map<string, SourceModule>,
 ): Map<string, Set<string>> {
   const owners = new Map<string, Set<string>>();
   const own = (file: string, entry: string) => {
@@ -568,43 +593,137 @@ function attribute(
       seen.add(file);
       own(file, entry);
       for (const specifier of sources.get(file)?.imports ?? []) {
-        const target = resolveImport(file, specifier, sources);
-        if (target) queue.push(target);
+        const target = modules.get(file)?.link?.(specifier)?.file;
+        if (target !== undefined) queue.push(target);
       }
     }
   }
   return owners;
 }
 
-/** A relative import as the file it names, the way TypeScript and Node find it. */
-function resolveImport(
-  from: string,
-  specifier: string,
-  sources: Map<string, SourceFacts>,
-): string | undefined {
-  const base = posix.normalize(posix.join(posix.dirname(from), specifier));
+/** The files a relative import may name, the way TypeScript and Node find them. */
+function importCandidates(base: string): string[] {
   const stem = base.replace(/\.(c|m)?js$/, "");
-  const candidates = [
+  return [
     base,
     ...[".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs", ".jsx"].map(
       (ext) => stem + ext,
     ),
     ...["ts", "js", "mjs", "cjs"].map((ext) => `${base}/index.${ext}`),
   ];
-  return candidates.find((candidate) => sources.has(candidate));
+}
+
+/** The most files outside the package that resolving its imports reads. */
+const MAX_OUTSIDE_FILES = 500;
+
+/**
+ * Give every module the means to follow its relative imports: to the
+ * package's own files, and to source files outside it, such as a
+ * monorepo's shared folder. Files outside are read only so names resolve;
+ * they are never checked or reported as the package's code.
+ */
+async function linkModules(
+  dir: string,
+  modules: Map<string, SourceModule>,
+): Promise<void> {
+  const outside = new Map<string, SourceModule>();
+  const absolute = (module: SourceModule) =>
+    isAbsolute(module.file) ? module.file : join(dir, module.file);
+  const inPackage = (path: string) =>
+    path === dir || path.startsWith(dir + sep);
+  /** The files a relative import from a module may name, as absolute paths. */
+  const candidates = (module: SourceModule, specifier: string) =>
+    importCandidates(resolve(dirname(absolute(module)), specifier));
+  /** A package file by its absolute path, or a file already read outside it. */
+  const known = (path: string) =>
+    modules.get(packagePath(dir, path)) ?? outside.get(path);
+  const find = (module: SourceModule, specifier: string) =>
+    specifier.startsWith(".")
+      ? candidates(module, specifier)
+          .map(known)
+          .find((found) => found !== undefined)
+      : undefined;
+  const specifiers = (module: SourceModule) => [
+    ...[...module.imports.values()].map((binding) => binding.from),
+    ...[...module.exports.values()].flatMap((entry) =>
+      typeof entry === "string" ? [] : [entry.from],
+    ),
+    ...module.exportsAll,
+  ];
+
+  const queue = [...modules.values()];
+  while (queue.length) {
+    const module = queue.pop() as SourceModule;
+    for (const specifier of specifiers(module)) {
+      if (outside.size >= MAX_OUTSIDE_FILES) break;
+      if (!specifier.startsWith(".") || find(module, specifier)) continue;
+      const path = candidates(module, specifier).find(
+        (candidate) =>
+          !inPackage(candidate) &&
+          SOURCE_FILE.test(candidate) &&
+          existsSync(candidate) &&
+          statSync(candidate).isFile(),
+      );
+      if (path === undefined) continue;
+      const text = textOf(path);
+      if (text === undefined) continue;
+      const found = await parseSource(path, text);
+      outside.set(path, found);
+      queue.push(found);
+    }
+  }
+  for (const module of [...modules.values(), ...outside.values()])
+    module.link = (specifier) => find(module, specifier);
 }
 
 /**
  * The report: one finding per cause, with every action it concerns, each
- * at the level the host gives its rule, and a rule the package allows
- * turned into a warning that says why.
+ * at the level the host gives its rule, and an error the package allows
+ * turned into a warning that says why. An inline allowance covers a
+ * finding only when it covers every place the finding was seen; one with
+ * no finding of its rule at its place is reported, so a stale exemption
+ * does not linger.
  */
 function report(
   findings: LintFinding[],
   plugins: LintedPlugin[],
   allowed: ReadonlyMap<string, string>,
+  inline: Array<LintAllow & { file: string }>,
   levels: Readonly<Record<string, LintLevel | "off">> = {},
 ): LintReport {
+  const placesOf = (finding: LintFinding) =>
+    finding.locations ??
+    (finding.file !== undefined
+      ? [{ file: finding.file, line: finding.line }]
+      : []);
+  /** The inline allowance for this finding's rule at one of its places. */
+  const allowAt = (
+    finding: LintFinding,
+    place: { file: string; line?: number },
+  ) =>
+    inline.find(
+      (allow) =>
+        allow.rule === finding.rule &&
+        allow.file === place.file &&
+        place.line !== undefined &&
+        (place.line === allow.line || place.line === allow.line + 1),
+    );
+  // An allowance is used when a finding of its rule is at its place, even
+  // one it cannot turn into a warning: "unused" means nothing is there.
+  const used = new Set<LintAllow>();
+  for (const finding of findings)
+    for (const place of placesOf(finding)) {
+      const allow = allowAt(finding, place);
+      if (allow) used.add(allow);
+    }
+  /** The reasons inline comments give for every place of this finding, or undefined. */
+  const inlineReason = (finding: LintFinding): string | undefined => {
+    const places = placesOf(finding);
+    if (!places.length) return undefined;
+    const covering = places.map((place) => allowAt(finding, place));
+    if (covering.some((allow) => !allow)) return undefined;
+    return [...new Set(covering.map((allow) => allow?.reason))].join("; ");
+  };
   const merged = new Map<string, LintFinding>();
   for (const found of findings) {
     const level = Object.hasOwn(levels, found.rule)
@@ -626,7 +745,9 @@ function report(
       ];
     else if (!existing) {
       const reason =
-        finding.level === "error" ? allowed.get(finding.rule) : undefined;
+        finding.level === "error"
+          ? (allowed.get(finding.rule) ?? inlineReason(finding))
+          : undefined;
       merged.set(
         key,
         reason === undefined
@@ -635,6 +756,17 @@ function report(
       );
     }
   }
+  const unused = levels["lint/unused-allow"];
+  if (unused !== "off")
+    for (const allow of inline)
+      if (!used.has(allow))
+        merged.set(`unused:${allow.file}:${allow.line}:${allow.rule}`, {
+          rule: "lint/unused-allow",
+          level: unused ?? "warning",
+          file: allow.file,
+          line: allow.line,
+          message: `Remove this codemode-lint-allow: no ${allow.rule} finding is here`,
+        });
   const all = [...merged.values()];
   return { ok: !all.some((f) => f.level === "error"), findings: all, plugins };
 }

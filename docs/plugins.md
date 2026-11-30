@@ -305,6 +305,8 @@ codemode lint ./orders
 
 `codemode lint` reads a plugin folder or package and never runs it: it reads `package.json`, every file the package ships, and the syntax tree of its source. Any package can be checked on any machine. It exits with 1 when any finding is an error.
 
+A value is followed to where it is written: through constants, imports and re-exports, properties of objects, spreads, both branches of a condition, every member of a union, every element a `for … of` loop gives its variable, and helpers whose body returns it. An input built as `t.Object(fields, STRICT)` with `STRICT` imported from another file is judged as closed. Codemode's own building blocks are known: an action from `shellRunAction` is a closed `write` action, and a base URL from `httpsBase` is `https`. A credential's `targets` may be a function of the config; each base URL is judged by every value it can take, and a part the config fills reads as `*`, as in `https://*.zendesk.com/`. An action registered under a name the code computes is still checked, its name read as `*` (`` `${resource}.create` `` is `*.create`). An import that leaves the package, such as a monorepo's shared folder, is followed to read names only; that file is not checked as the package's code. What cannot be followed is listed under `lint/unresolved`.
+
 A plugin passes when each person's login comes from their connection and reaches the API through the credential helpers, as [Authenticate requests](#authenticate-requests) describes. That is what lets every person use their own account.
 
 | Rule | Level | Fails when |
@@ -327,13 +329,21 @@ A plugin passes when each person's login comes from their connection and reaches
 | `action/access-verb` | warning | A `read` action's name starts with a verb that changes something, such as `trash` or `create` |
 | `source/env-login` | warning | The code reads a login from `process.env`, such as `ORDERS_API_TOKEN`, instead of a connection field |
 | `package/peer-range` | warning | The package's peer range excludes the codemode that loads it |
-| `lint/unresolved` | info | The source computes something the lint does not read: actions registered in a loop, credential targets built from config, a plugin built at run time. Never a failure |
+| `lint/unused-allow` | warning | A `codemode-lint-allow` comment allows nothing on its line or the next |
+| `lint/unresolved` | info | The source computes something the lint does not read: an action whose definition is built at run time, a base URL taken from the config as it is, a plugin built at run time, an action's input built by code it cannot follow. Never a failure |
 
 Secrets are found by the forms their issuers publish, through [tolkien](https://github.com/shift-labs-ai/tolkien)'s catalog, and by a login's name given a random literal. A plugin built on a client the credential helpers cannot sign, such as a mail, SQL or SSH client or a raw socket, may read its login fields. Code under `tests/` and `fixtures/`, in `*.test.*` and `*.spec.*` files, and under folders whose names start with `.` is not checked as the plugin's code, though every file is read for secrets.
 
 Each finding names its rule, the plugin, the file and line, and what to change. `--json` prints the report, which also lists, for each plugin, its actions by access, the hosts its credential is declared for, and what its code can do beyond calling APIs: start programs, open raw sockets, `eval`.
 
-A package that must break a rule says why in its `package.json`. The finding is then a warning that carries the reason:
+Code that must break a rule says why, in a comment on the line of the finding or the line before it. The finding is then a warning that carries the reason. A finding seen in several places needs a comment at each, and a comment without a reason allows nothing:
+
+```typescript
+// codemode-lint-allow credential/by-hand: Wolt's emailed step-up confirmation is part of signing in
+headers: { authorization: `Bearer ${confirmationToken}` },
+```
+
+A package can allow a rule everywhere, with its reason, in its `package.json`:
 
 ```json
 {

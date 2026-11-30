@@ -6,6 +6,7 @@ import {
   type CodemodePluginAPI,
 } from "@shiftlabs/codemode";
 import { mailchimpCredential } from "./credentials.js";
+import * as t from "typebox";
 
 /** One Mailchimp call: every endpoint is a path beneath the account's /3.0/. */
 function api(
@@ -56,59 +57,25 @@ export default function mailchimp(rl: CodemodePluginAPI) {
   rl.registerAction("member.create", {
     access: "write",
     description: "Add a member to a list/audience",
-    inputSchema: {
-      listId: {
-        type: "string",
-        required: true,
-        description: "List/audience ID",
+    inputSchema: t.Object(
+      {
+        listId: t.String({ description: "List/audience ID" }),
+        email: t.String(),
+        status: t.String({ description: "subscribed, unsubscribed, cleaned, pending, transactional" }),
+        mergeFields: t.Optional(t.Record(t.String(), t.Unknown(), { description: "Merge fields as {TAG: value}" })),
+        tags: t.Optional(t.Array(t.Unknown(), { description: "Array of tag name strings" })),
+        emailType: t.Optional(t.String({ description: "html or text" })),
+        language: t.Optional(t.String()),
+        vip: t.Optional(t.Boolean()),
+        location: t.Optional(t.Record(t.String(), t.Unknown(), { description: "{latitude: number, longitude: number}" })),
+        interests: t.Optional(t.Record(t.String(), t.Unknown(), { description: "Interest group IDs as {id: boolean}" })),
+        ipSignup: t.Optional(t.String()),
+        ipOpt: t.Optional(t.String()),
+        timestampSignup: t.Optional(t.String({ description: "ISO datetime" })),
+        timestampOpt: t.Optional(t.String({ description: "ISO datetime" })),
       },
-      email: { type: "string", required: true },
-      status: {
-        type: "string",
-        required: true,
-        description:
-          "subscribed, unsubscribed, cleaned, pending, transactional",
-      },
-      mergeFields: {
-        type: "object",
-        required: false,
-        description: "Merge fields as {TAG: value}",
-      },
-      tags: {
-        type: "array",
-        required: false,
-        description: "Array of tag name strings",
-      },
-      emailType: {
-        type: "string",
-        required: false,
-        description: "html or text",
-      },
-      language: { type: "string", required: false },
-      vip: { type: "boolean", required: false },
-      location: {
-        type: "object",
-        required: false,
-        description: "{latitude: number, longitude: number}",
-      },
-      interests: {
-        type: "object",
-        required: false,
-        description: "Interest group IDs as {id: boolean}",
-      },
-      ipSignup: { type: "string", required: false },
-      ipOpt: { type: "string", required: false },
-      timestampSignup: {
-        type: "string",
-        required: false,
-        description: "ISO datetime",
-      },
-      timestampOpt: {
-        type: "string",
-        required: false,
-        description: "ISO datetime",
-      },
-    },
+      { additionalProperties: false },
+    ),
     async execute(input, ctx) {
       const p = input as Record<string, unknown>;
       const body: Record<string, unknown> = {
@@ -134,24 +101,15 @@ export default function mailchimp(rl: CodemodePluginAPI) {
     access: "read",
     description:
       "Get a list member by email (used directly as subscriber hash)",
-    inputSchema: {
-      listId: { type: "string", required: true },
-      email: {
-        type: "string",
-        required: true,
-        description: "Email address (Mailchimp accepts email or MD5 hash)",
+    inputSchema: t.Object(
+      {
+        listId: t.String(),
+        email: t.String({ description: "Email address (Mailchimp accepts email or MD5 hash)" }),
+        fields: t.Optional(t.String({ description: "Comma-separated fields to return" })),
+        excludeFields: t.Optional(t.String({ description: "Comma-separated fields to exclude" })),
       },
-      fields: {
-        type: "string",
-        required: false,
-        description: "Comma-separated fields to return",
-      },
-      excludeFields: {
-        type: "string",
-        required: false,
-        description: "Comma-separated fields to exclude",
-      },
-    },
+      { additionalProperties: false },
+    ),
     async execute(input, ctx) {
       const { listId, email, fields, excludeFields } = input as Record<
         string,
@@ -173,41 +131,19 @@ export default function mailchimp(rl: CodemodePluginAPI) {
   rl.registerAction("member.list", {
     access: "read",
     description: "List members in a list/audience",
-    inputSchema: {
-      listId: { type: "string", required: true },
-      count: {
-        type: "number",
-        required: false,
-        description: "Max results (default 500)",
+    inputSchema: t.Object(
+      {
+        listId: t.String(),
+        count: t.Optional(t.Number({ description: "Max results (default 500)" })),
+        offset: t.Optional(t.Number()),
+        status: t.Optional(t.String({ description: "subscribed, unsubscribed, cleaned, pending, transactional" })),
+        emailType: t.Optional(t.String({ description: "html or text" })),
+        sinceLastChanged: t.Optional(t.String({ description: "ISO datetime" })),
+        beforeLastChanged: t.Optional(t.String({ description: "ISO datetime" })),
+        beforeTimestampOpt: t.Optional(t.String({ description: "ISO datetime" })),
       },
-      offset: { type: "number", required: false },
-      status: {
-        type: "string",
-        required: false,
-        description:
-          "subscribed, unsubscribed, cleaned, pending, transactional",
-      },
-      emailType: {
-        type: "string",
-        required: false,
-        description: "html or text",
-      },
-      sinceLastChanged: {
-        type: "string",
-        required: false,
-        description: "ISO datetime",
-      },
-      beforeLastChanged: {
-        type: "string",
-        required: false,
-        description: "ISO datetime",
-      },
-      beforeTimestampOpt: {
-        type: "string",
-        required: false,
-        description: "ISO datetime",
-      },
-    },
+      { additionalProperties: false },
+    ),
     async execute(input, ctx) {
       const p = input as Record<string, unknown>;
       const qs: Record<string, unknown> = {};
@@ -232,26 +168,25 @@ export default function mailchimp(rl: CodemodePluginAPI) {
   rl.registerAction("member.update", {
     access: "write",
     description: "Update a list member (PUT — full replace)",
-    inputSchema: {
-      listId: { type: "string", required: true },
-      email: {
-        type: "string",
-        required: true,
-        description: "Email address (used as subscriber hash)",
+    inputSchema: t.Object(
+      {
+        listId: t.String(),
+        email: t.String({ description: "Email address (used as subscriber hash)" }),
+        status: t.Optional(t.String()),
+        mergeFields: t.Optional(t.Record(t.String(), t.Unknown())),
+        interests: t.Optional(t.Record(t.String(), t.Unknown())),
+        emailType: t.Optional(t.String()),
+        language: t.Optional(t.String()),
+        vip: t.Optional(t.Boolean()),
+        location: t.Optional(t.Record(t.String(), t.Unknown())),
+        ipSignup: t.Optional(t.String()),
+        ipOpt: t.Optional(t.String()),
+        timestampSignup: t.Optional(t.String()),
+        timestampOpt: t.Optional(t.String()),
+        skipMergeValidation: t.Optional(t.Boolean()),
       },
-      status: { type: "string", required: false },
-      mergeFields: { type: "object", required: false },
-      interests: { type: "object", required: false },
-      emailType: { type: "string", required: false },
-      language: { type: "string", required: false },
-      vip: { type: "boolean", required: false },
-      location: { type: "object", required: false },
-      ipSignup: { type: "string", required: false },
-      ipOpt: { type: "string", required: false },
-      timestampSignup: { type: "string", required: false },
-      timestampOpt: { type: "string", required: false },
-      skipMergeValidation: { type: "boolean", required: false },
-    },
+      { additionalProperties: false },
+    ),
     async execute(input, ctx) {
       const p = input as Record<string, unknown>;
       const body: Record<string, unknown> = { email_address: p.email };
@@ -282,10 +217,13 @@ export default function mailchimp(rl: CodemodePluginAPI) {
   rl.registerAction("member.delete", {
     access: "write",
     description: "Permanently delete a list member",
-    inputSchema: {
-      listId: { type: "string", required: true },
-      email: { type: "string", required: true, description: "Email address" },
-    },
+    inputSchema: t.Object(
+      {
+        listId: t.String(),
+        email: t.String({ description: "Email address" }),
+      },
+      { additionalProperties: false },
+    ),
     async execute(input, ctx) {
       const { listId, email } = input as Record<string, unknown>;
       await api(
@@ -302,27 +240,22 @@ export default function mailchimp(rl: CodemodePluginAPI) {
   rl.registerAction("memberTag.add", {
     access: "write",
     description: "Add tags to a member",
-    inputSchema: {
-      listId: { type: "string", required: true },
-      email: { type: "string", required: true },
-      tags: {
-        type: "array",
-        required: true,
-        description: "Array of tag names",
+    inputSchema: t.Object(
+      {
+        listId: t.String(),
+        email: t.String(),
+        tags: t.Array(t.Unknown(), { description: "Array of tag names" }),
+        isSyncing: t.Optional(t.Boolean({ description: "If true, automations based on tags won't fire" })),
       },
-      isSyncing: {
-        type: "boolean",
-        required: false,
-        description: "If true, automations based on tags won't fire",
-      },
-    },
+      { additionalProperties: false },
+    ),
     async execute(input, ctx) {
       const { listId, email, tags, isSyncing } = input as Record<
         string,
         unknown
       >;
       const body: Record<string, unknown> = {
-        tags: (tags as string[]).map((t) => ({ name: t, status: "active" })),
+        tags: (tags as string[]).map((tag) => ({ name: tag, status: "active" })),
       };
       if (isSyncing) body.is_syncing = isSyncing;
       await api(
@@ -338,23 +271,22 @@ export default function mailchimp(rl: CodemodePluginAPI) {
   rl.registerAction("memberTag.remove", {
     access: "write",
     description: "Remove tags from a member",
-    inputSchema: {
-      listId: { type: "string", required: true },
-      email: { type: "string", required: true },
-      tags: {
-        type: "array",
-        required: true,
-        description: "Array of tag names",
+    inputSchema: t.Object(
+      {
+        listId: t.String(),
+        email: t.String(),
+        tags: t.Array(t.Unknown(), { description: "Array of tag names" }),
+        isSyncing: t.Optional(t.Boolean()),
       },
-      isSyncing: { type: "boolean", required: false },
-    },
+      { additionalProperties: false },
+    ),
     async execute(input, ctx) {
       const { listId, email, tags, isSyncing } = input as Record<
         string,
         unknown
       >;
       const body: Record<string, unknown> = {
-        tags: (tags as string[]).map((t) => ({ name: t, status: "inactive" })),
+        tags: (tags as string[]).map((tag) => ({ name: tag, status: "inactive" })),
       };
       if (isSyncing) body.is_syncing = isSyncing;
       await api(
@@ -372,15 +304,14 @@ export default function mailchimp(rl: CodemodePluginAPI) {
   rl.registerAction("listGroup.list", {
     access: "read",
     description: "List interests in a specific interest category for a list",
-    inputSchema: {
-      listId: { type: "string", required: true },
-      categoryId: {
-        type: "string",
-        required: true,
-        description: "Interest category ID",
+    inputSchema: t.Object(
+      {
+        listId: t.String(),
+        categoryId: t.String({ description: "Interest category ID" }),
+        count: t.Optional(t.Number({ description: "Max results" })),
       },
-      count: { type: "number", required: false, description: "Max results" },
-    },
+      { additionalProperties: false },
+    ),
     async execute(input, ctx) {
       const { listId, categoryId, count } = input as Record<string, unknown>;
       const qs: Record<string, unknown> = {};
@@ -401,7 +332,12 @@ export default function mailchimp(rl: CodemodePluginAPI) {
   rl.registerAction("campaign.get", {
     access: "read",
     description: "Get a campaign",
-    inputSchema: { campaignId: { type: "string", required: true } },
+    inputSchema: t.Object(
+      {
+        campaignId: t.String(),
+      },
+      { additionalProperties: false },
+    ),
     async execute(input, ctx) {
       return api(
         ctx,
@@ -414,54 +350,21 @@ export default function mailchimp(rl: CodemodePluginAPI) {
   rl.registerAction("campaign.list", {
     access: "read",
     description: "List campaigns",
-    inputSchema: {
-      count: { type: "number", required: false, description: "Max results" },
-      status: {
-        type: "string",
-        required: false,
-        description: "save, sending, sent, schedule",
+    inputSchema: t.Object(
+      {
+        count: t.Optional(t.Number({ description: "Max results" })),
+        status: t.Optional(t.String({ description: "save, sending, sent, schedule" })),
+        listId: t.Optional(t.String({ description: "Filter by list ID" })),
+        fields: t.Optional(t.Array(t.Unknown(), { description: "Array of field names to return" })),
+        sinceCreateTime: t.Optional(t.String({ description: "ISO datetime" })),
+        beforeCreateTime: t.Optional(t.String({ description: "ISO datetime" })),
+        sinceSendTime: t.Optional(t.String({ description: "ISO datetime" })),
+        beforeSendTime: t.Optional(t.String({ description: "ISO datetime" })),
+        sortField: t.Optional(t.String({ description: "create_time or send_time" })),
+        sortDirection: t.Optional(t.String({ description: "ASC or DESC" })),
       },
-      listId: {
-        type: "string",
-        required: false,
-        description: "Filter by list ID",
-      },
-      fields: {
-        type: "array",
-        required: false,
-        description: "Array of field names to return",
-      },
-      sinceCreateTime: {
-        type: "string",
-        required: false,
-        description: "ISO datetime",
-      },
-      beforeCreateTime: {
-        type: "string",
-        required: false,
-        description: "ISO datetime",
-      },
-      sinceSendTime: {
-        type: "string",
-        required: false,
-        description: "ISO datetime",
-      },
-      beforeSendTime: {
-        type: "string",
-        required: false,
-        description: "ISO datetime",
-      },
-      sortField: {
-        type: "string",
-        required: false,
-        description: "create_time or send_time",
-      },
-      sortDirection: {
-        type: "string",
-        required: false,
-        description: "ASC or DESC",
-      },
-    },
+      { additionalProperties: false },
+    ),
     async execute(input, ctx) {
       const p = (input ?? {}) as Record<string, unknown>;
       const qs: Record<string, unknown> = {};
@@ -493,7 +396,12 @@ export default function mailchimp(rl: CodemodePluginAPI) {
   rl.registerAction("campaign.send", {
     access: "write",
     description: "Send a campaign",
-    inputSchema: { campaignId: { type: "string", required: true } },
+    inputSchema: t.Object(
+      {
+        campaignId: t.String(),
+      },
+      { additionalProperties: false },
+    ),
     async execute(input, ctx) {
       await api(
         ctx,
@@ -507,7 +415,12 @@ export default function mailchimp(rl: CodemodePluginAPI) {
   rl.registerAction("campaign.replicate", {
     access: "write",
     description: "Replicate a campaign",
-    inputSchema: { campaignId: { type: "string", required: true } },
+    inputSchema: t.Object(
+      {
+        campaignId: t.String(),
+      },
+      { additionalProperties: false },
+    ),
     async execute(input, ctx) {
       return api(
         ctx,
@@ -520,7 +433,12 @@ export default function mailchimp(rl: CodemodePluginAPI) {
   rl.registerAction("campaign.resend", {
     access: "write",
     description: "Create a resend to non-openers",
-    inputSchema: { campaignId: { type: "string", required: true } },
+    inputSchema: t.Object(
+      {
+        campaignId: t.String(),
+      },
+      { additionalProperties: false },
+    ),
     async execute(input, ctx) {
       return api(
         ctx,
@@ -533,7 +451,12 @@ export default function mailchimp(rl: CodemodePluginAPI) {
   rl.registerAction("campaign.delete", {
     access: "write",
     description: "Delete a campaign",
-    inputSchema: { campaignId: { type: "string", required: true } },
+    inputSchema: t.Object(
+      {
+        campaignId: t.String(),
+      },
+      { additionalProperties: false },
+    ),
     async execute(input, ctx) {
       await api(
         ctx,

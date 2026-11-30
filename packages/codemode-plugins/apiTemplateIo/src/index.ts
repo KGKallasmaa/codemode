@@ -5,6 +5,7 @@ import {
   type CodemodePluginAPI,
 } from "@shiftlabs/codemode";
 import { apiTemplateIoCredential } from "./credentials.js";
+import * as t from "typebox";
 
 function apiRequest(
   ctx: ActionContext,
@@ -47,13 +48,12 @@ export default function apiTemplateIo(rl: CodemodePluginAPI) {
   rl.registerAction("template.list", {
     access: "read",
     description: "List all templates",
-    inputSchema: {
-      format: {
-        type: "string",
-        required: false,
-        description: "Filter by format: JPEG, PNG, or PDF",
+    inputSchema: t.Object(
+      {
+        format: t.Optional(t.String({ description: "Filter by format: JPEG, PNG, or PDF" })),
       },
-    },
+      { additionalProperties: false },
+    ),
     async execute(input, ctx) {
       const { format } = (input ?? {}) as { format?: string };
       const templates = (await apiRequest(
@@ -62,7 +62,7 @@ export default function apiTemplateIo(rl: CodemodePluginAPI) {
         "list-templates",
       )) as Array<Record<string, unknown>>;
       if (format) {
-        return templates.filter((t) => t.format === format.toUpperCase());
+        return templates.filter((template) => template.format === format.toUpperCase());
       }
       return templates;
     },
@@ -71,18 +71,13 @@ export default function apiTemplateIo(rl: CodemodePluginAPI) {
   rl.registerAction("image.create", {
     access: "write",
     description: "Create an image from a template",
-    inputSchema: {
-      templateId: {
-        type: "string",
-        required: true,
-        description: "Image template ID",
+    inputSchema: t.Object(
+      {
+        templateId: t.String({ description: "Image template ID" }),
+        overrides: t.Optional(t.Array(t.Unknown(), { description: "Array of override objects with template field values" })),
       },
-      overrides: {
-        type: "array",
-        required: false,
-        description: "Array of override objects with template field values",
-      },
-    },
+      { additionalProperties: false },
+    ),
     async execute(input, ctx) {
       const { templateId, overrides } = input as {
         templateId: string;
@@ -103,18 +98,13 @@ export default function apiTemplateIo(rl: CodemodePluginAPI) {
   rl.registerAction("pdf.create", {
     access: "write",
     description: "Create a PDF from a template",
-    inputSchema: {
-      templateId: {
-        type: "string",
-        required: true,
-        description: "PDF template ID",
+    inputSchema: t.Object(
+      {
+        templateId: t.String({ description: "PDF template ID" }),
+        properties: t.Record(t.String(), t.Unknown(), { description: "Template properties as key-value pairs" }),
       },
-      properties: {
-        type: "object",
-        required: true,
-        description: "Template properties as key-value pairs",
-      },
-    },
+      { additionalProperties: false },
+    ),
     async execute(input, ctx) {
       const { templateId, properties } = input as {
         templateId: string;
