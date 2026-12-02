@@ -248,7 +248,8 @@ export function tailscale(options: TailscaleOptions): TailscaleNetwork {
         `--socket=${socketPath}`,
         "--port=0",
       ],
-      { stdio: ["ignore", "ignore", "pipe"], env: cleanEnv() },
+      // Its logs stay in the node's own folder, not under $HOME.
+      { stdio: ["ignore", "ignore", "pipe"], env: { ...cleanEnv(), TS_LOGS_DIR: join(options.dir, "logs") } },
     );
     let stderr = "";
     daemon.stderr?.on("data", (d) => {
