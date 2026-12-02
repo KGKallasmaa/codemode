@@ -264,7 +264,12 @@ function localSigner(ctx: ActionContext, declaration: CredentialDeclaration) {
   // (image generation, exports) is bounded rather than cut short; targets
   // that declare their own deadline or ceiling get it up to the host caps.
   const transport = new CredentialTransport(registry, {
-    fetch: globalThis.fetch,
+    // The call's network: a plugin signing its own requests sends them
+    // where its connection goes, never past it.
+    fetch: ctx.network?.fetch ?? globalThis.fetch,
+    ...(ctx.network?.secures
+      ? { secures: ctx.network.secures.bind(ctx.network) }
+      : {}),
     timeoutMs: 120_000,
     maxRequestBytes: 64 * 1024 * 1024,
     maxResponseBytes: 64 * 1024 * 1024,

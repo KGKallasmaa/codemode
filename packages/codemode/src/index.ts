@@ -75,6 +75,13 @@ export type {
   ExecuteResult,
 } from "./core/engine.js";
 export { ExecutionEngine } from "./core/engine.js";
+export {
+  DEFAULT_NETWORK,
+  type DialOptions,
+  internet,
+  type Network,
+  networkFor,
+} from "./network/network.js";
 export type {
   BuildAuthUrlOptions,
   ExchangeCodeOptions,

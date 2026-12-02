@@ -13,6 +13,8 @@ const messages = {
   request_failed: "Token request failed; provider outcome may be unknown",
   provider_rejected: "Provider rejected the token request",
   reconnect_required: "Credential is no longer valid; reconnect the account",
+  insecure_transport:
+    "Plain http is sent only through a network that encrypts the connection to that host, such as Tailscale; use https",
 } as const;
 
 export type AuthErrorCode = keyof typeof messages;

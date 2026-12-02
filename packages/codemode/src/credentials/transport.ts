@@ -107,11 +107,23 @@ export interface CredentialBrokerCall {
   plugin: string;
   action: string;
   context?: unknown;
+  /**
+   * The network the call's connection names, when it names one: a host
+   * that signs requests itself sends them through that network.
+   */
+  network?: string;
 }
 
 export interface CredentialTransportOptions {
   /** Mandatory trusted transport: enforce DNS/IP egress policy for token AND API requests. */
   fetch: typeof globalThis.fetch;
+  /**
+   * Whether the network `fetch` goes through encrypts and authenticates
+   * the connection to this URL's host itself, so plain http to it is
+   * safe. Absent, or false for a URL: an http request is refused as
+   * `insecure_transport` before it is sent.
+   */
+  secures?: (url: URL) => boolean;
   /** Deadline for token requests and for targets that declare none. */
   timeoutMs?: number;
   /** Response ceiling for targets that declare none. */
@@ -489,14 +501,16 @@ function placeStatic(
  * every invocation. Handles own lifecycle fencing; no second lock or token cache.
  */
 export class CredentialTransport {
-  private readonly options: Required<CredentialTransportOptions>;
+  private readonly options: Required<
+    Omit<CredentialTransportOptions, "secures">
+  >;
 
   constructor(
     private readonly registry: CredentialRegistry,
     options: CredentialTransportOptions,
   ) {
     this.options = {
-      fetch: options.fetch,
+      fetch: plainHttpOnlyWhereSecured(options.fetch, options.secures),
       timeoutMs: options.timeoutMs ?? 20_000,
       maxResponseBytes: options.maxResponseBytes ?? 8 * 1024 * 1024,
       maxRequestBytes: options.maxRequestBytes ?? 1024 * 1024,
@@ -1146,4 +1160,26 @@ export class CredentialTransport {
     const grant = await this.currentGrant(binding, method, config);
     return { sign: bearer(secret(grant?.tokens.accessToken)), grant };
   }
+}
+
+/**
+ * `fetch`, refusing a plain http request unless the network it goes
+ * through secures the connection to that host. Every request the
+ * transport sends, a token's, a login's or a resource's, goes through
+ * this one function, so no path sends a credential in the clear.
+ */
+function plainHttpOnlyWhereSecured(
+  fetch: typeof globalThis.fetch,
+  secures: ((url: URL) => boolean) | undefined,
+): typeof globalThis.fetch {
+  if (typeof fetch !== "function") return fetch;
+  const guarded = (...[input, init]: Parameters<typeof globalThis.fetch>) => {
+    const url = new URL(
+      input instanceof Request ? input.url : input.toString(),
+    );
+    if (url.protocol === "http:" && secures?.(url) !== true)
+      return Promise.reject(new AuthError("insecure_transport"));
+    return fetch(input, init);
+  };
+  return Object.assign(guarded, { preconnect: fetch.preconnect });
 }

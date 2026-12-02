@@ -206,7 +206,7 @@ export function httpsBase(value: unknown, path: string): string {
     if (typeof value !== "string") throw new Error();
     const url = new URL(value);
     if (
-      url.protocol !== "https:" ||
+      (url.protocol !== "https:" && url.protocol !== "http:") ||
       url.username ||
       url.password ||
       url.search ||
