@@ -4,6 +4,7 @@
   "description": "A codemode network that reaches a tailnet through its own userspace Tailscale node, with no root, no TUN and no listening port",
   "type": "module",
   "keywords": [
+    "codemode-plugin",
     "codemode",
     "network",
     "tailscale"
@@ -37,5 +38,10 @@
     "@types/bun": "^1.2.17",
     "@types/node": "^25.5.0",
     "typescript": "^5.8.0"
+  },
+  "codemode": {
+    "plugins": [
+      "./src/plugin.ts"
+    ]
   }
 }
