@@ -1,0 +1,411 @@
+/**
+ * A codemode `Network` that reaches a tailnet through a Tailscale node of
+ * its own.
+ *
+ * The node is a userspace `tailscaled` (no root, no TUN device) that this
+ * process starts the first time a call needs it and stops once it has been
+ * idle. It keeps its state in memory and joins as an ephemeral device, so
+ * nothing about it is written to disk and every start is a fresh device
+ * with the same tags, which is what the tailnet's access rules are written
+ * against.
+ *
+ * Nothing listens on a port. The node's control socket is a file in `dir`,
+ * which must be a folder only this process's user may enter: requests and
+ * connections go through that socket, so no other user on the machine can
+ * use the node. A folder that others can enter refuses to start a node.
+ *
+ * The network reaches tailnet devices only: a host is dialed once it is
+ * found to be a device of the tailnet, by its MagicDNS name or one of its
+ * Tailscale addresses. Everything it carries is therefore encrypted end to
+ * end by Tailscale, which is why plain http through it is allowed
+ * (`secures`).
+ */
+
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdirSync, statSync } from "node:fs";
+import { rm, writeFile } from "node:fs/promises";
+import { BlockList, isIP } from "node:net";
+import { join } from "node:path";
+import type { Duplex } from "node:stream";
+import type {
+  BinaryDeclarations,
+  BinaryManager,
+  DialOptions,
+  Network,
+} from "@shiftlabs/codemode";
+import { type Dial, fetchOver } from "./fetch.js";
+import {
+  dial as localDial,
+  LocalApiError,
+  logout,
+  type NodeStatus,
+  status,
+} from "./localapi.js";
+
+export { LocalApiError } from "./localapi.js";
+
+const VERSION = "1.104.7";
+const ARTIFACTS = {
+  "linux-x86_64": {
+    size: 41386551,
+    digest: "e56693ff74a64f2591b7e819c280635a100aae1ddfb0ef058fcd052b7cd8d16c",
+    arch: "amd64",
+  },
+  "linux-aarch64": {
+    size: 38069792,
+    digest: "d6bed2720310b328b861f943d7b4016c5358a9bad60575eb51e8143b79068484",
+    arch: "arm64",
+  },
+} as const;
+
+function declaration(program: "tailscaled" | "tailscale") {
+  return {
+    check: ["--version"],
+    platforms: Object.fromEntries(
+      Object.entries(ARTIFACTS).map(([platform, a]) => [
+        platform,
+        {
+          size: a.size,
+          hash: "sha256" as const,
+          digest: a.digest,
+          format: "tar.gz" as const,
+          path: `tailscale_${VERSION}_${a.arch}/${program}`,
+          providers: [
+            { url: `https://pkgs.tailscale.com/stable/tailscale_${VERSION}_${a.arch}.tgz` },
+          ],
+        },
+      ]),
+    ),
+  };
+}
+
+/**
+ * The Tailscale programs, pinned by size and SHA-256 (as Tailscale
+ * publishes them), for a host's `BinaryManager` to install. Linux only:
+ * the node is a Linux userspace daemon.
+ */
+export const TAILSCALE_BINARIES: BinaryDeclarations = {
+  tailscaled: declaration("tailscaled"),
+  tailscale: declaration("tailscale"),
+};
+
+/** Install both programs with the host's manager; answers their paths. */
+export async function installTailscale(
+  manager: BinaryManager,
+): Promise<TailscalePrograms> {
+  return {
+    tailscaled: await manager.install("tailscaled", TAILSCALE_BINARIES.tailscaled),
+    tailscale: await manager.install("tailscale", TAILSCALE_BINARIES.tailscale),
+  };
+}
+
+export interface TailscalePrograms {
+  tailscaled: string;
+  tailscale: string;
+}
+
+export interface TailscaleOptions {
+  /**
+   * A folder only this process's user may enter (mode 0700, owned by it).
+   * The node's control socket lives here. Created when missing.
+   */
+  dir: string;
+  /**
+   * The secret the node signs in with: a Tailscale OAuth client's secret
+   * (`tskey-client-…`) allowed to create keys for `tags`, or an auth key.
+   * It is never put on a command line.
+   */
+  authKey: string;
+  /** The tags the node advertises, such as `["tag:vex-acme"]`. Required by an OAuth client. */
+  tags: string[];
+  /** The name the device takes on the tailnet. */
+  hostname?: string;
+  /** Where `tailscaled` and `tailscale` are, or what installs them. */
+  programs: TailscalePrograms | (() => Promise<TailscalePrograms>);
+  /** Stop the node after this long without a call or an open connection. Default: 5 minutes. */
+  idleMs?: number;
+  /** How long a start may take before it fails. Default: 60 seconds. */
+  startTimeoutMs?: number;
+  /** For a name in errors and logs. Default: the first tag. */
+  name?: string;
+}
+
+export interface TailscaleNetwork extends Network {
+  /** Stop the node now, removing the device from the tailnet. */
+  close(): Promise<void>;
+  /** Whether a node is running. */
+  readonly running: boolean;
+}
+
+const TAILNET = (() => {
+  const list = new BlockList();
+  list.addSubnet("100.64.0.0", 10, "ipv4");
+  list.addSubnet("fd7a:115c:a1e0::", 48, "ipv6");
+  return list;
+})();
+
+/** Whether `address`, a literal IP, is a Tailscale address. */
+export function isTailnetAddress(address: string): boolean {
+  const family = isIP(address);
+  if (family === 4) return TAILNET.check(address, "ipv4");
+  if (family === 6) return TAILNET.check(address, "ipv6");
+  return false;
+}
+
+/** Unix socket paths are short on every platform; past this they fail to bind. */
+const MAX_SOCKET_PATH = 100;
+
+/** Refuse a folder that another user could enter, creating it private if missing. */
+export function assertPrivateDir(dir: string): void {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const info = statSync(dir);
+  const uid = process.getuid?.();
+  if (!info.isDirectory())
+    throw new Error(`Tailscale: ${dir} is not a folder`);
+  if ((info.mode & 0o077) !== 0 || (uid !== undefined && info.uid !== uid))
+    throw new Error(
+      `Tailscale refuses to start a node in ${dir}: other users on this machine could enter it and use the node. It must be mode 0700 and owned by this user.`,
+    );
+}
+
+/** The device a host names, by MagicDNS name, short name or address. */
+export function deviceAddress(nodeStatus: NodeStatus, host: string): string | undefined {
+  const wanted = host.toLowerCase().replace(/\.$/, "");
+  if (isIP(wanted)) return isTailnetAddress(wanted) ? wanted : undefined;
+  const suffix = (
+    nodeStatus.CurrentTailnet?.MagicDNSSuffix ?? nodeStatus.MagicDNSSuffix ?? ""
+  ).toLowerCase();
+  const devices = [nodeStatus.Self, ...Object.values(nodeStatus.Peer ?? {})];
+  for (const device of devices) {
+    if (!device) continue;
+    const full = (device.DNSName ?? "").toLowerCase().replace(/\.$/, "");
+    const short = suffix && full.endsWith(`.${suffix}`) ? full.slice(0, -suffix.length - 1) : full.split(".")[0];
+    if (wanted === full || wanted === short) {
+      return (device.TailscaleIPs ?? []).find((ip) => isIP(ip) === 4) ?? device.TailscaleIPs?.[0];
+    }
+  }
+  return undefined;
+}
+
+export function tailscale(options: TailscaleOptions): TailscaleNetwork {
+  const name = options.name ?? options.tags[0] ?? "tailscale";
+  const idleMs = options.idleMs ?? 5 * 60_000;
+  const startTimeoutMs = options.startTimeoutMs ?? 60_000;
+  const socketPath = join(options.dir, "tailscaled.sock");
+  if (socketPath.length > MAX_SOCKET_PATH)
+    throw new Error(`Tailscale: the socket path ${socketPath} is too long for a Unix socket`);
+
+  let daemon: ChildProcess | undefined;
+  let starting: Promise<void> | undefined;
+  let lastStatus: NodeStatus | undefined;
+  let open = 0;
+  let lastUsed = 0;
+  let idleTimer: ReturnType<typeof setInterval> | undefined;
+
+  const programs = async () =>
+    typeof options.programs === "function" ? options.programs() : options.programs;
+
+  async function waitFor<T>(what: string, probe: () => Promise<T | undefined>): Promise<T> {
+    const deadline = Date.now() + startTimeoutMs;
+    let last: unknown;
+    while (Date.now() < deadline) {
+      if (!daemon || daemon.exitCode !== null)
+        throw new Error(`Tailscale (${name}): tailscaled exited while ${what}`);
+      try {
+        const value = await probe();
+        if (value !== undefined) return value;
+      } catch (error) {
+        last = error;
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    throw new Error(
+      `Tailscale (${name}): timed out ${what}${last instanceof Error ? `: ${last.message}` : ""}`,
+    );
+  }
+
+  async function run(program: string, args: string[]): Promise<{ code: number; output: string }> {
+    return new Promise((resolve, reject) => {
+      const child = spawn(program, args, { stdio: ["ignore", "pipe", "pipe"], env: cleanEnv() });
+      let output = "";
+      child.stdout?.on("data", (d) => (output += d));
+      child.stderr?.on("data", (d) => (output += d));
+      child.once("error", reject);
+      child.once("exit", (code) => resolve({ code: code ?? 1, output }));
+    });
+  }
+
+  async function start(): Promise<void> {
+    assertPrivateDir(options.dir);
+    const { tailscaled, tailscale: cli } = await programs();
+    await rm(socketPath, { force: true });
+    daemon = spawn(
+      tailscaled,
+      [
+        "--tun=userspace-networking",
+        "--state=mem:",
+        `--statedir=${join(options.dir, "state")}`,
+        `--socket=${socketPath}`,
+        "--port=0",
+      ],
+      { stdio: ["ignore", "ignore", "pipe"], env: cleanEnv() },
+    );
+    let stderr = "";
+    daemon.stderr?.on("data", (d) => {
+      stderr = (stderr + d).slice(-4000);
+    });
+    const exited = daemon;
+    exited.once("exit", () => {
+      if (daemon === exited) {
+        daemon = undefined;
+        lastStatus = undefined;
+      }
+    });
+    await waitFor("starting tailscaled", async () => {
+      await status(socketPath);
+      return true;
+    });
+
+    // The key goes in a file in the private folder, read once and removed:
+    // a command line is readable by every user on the machine.
+    const keyFile = join(options.dir, "authkey");
+    const key = options.authKey.startsWith("tskey-client-")
+      ? `${options.authKey}?ephemeral=true&preauthorized=true`
+      : options.authKey;
+    await writeFile(keyFile, key, { mode: 0o600 });
+    try {
+      const up = await run(cli, [
+        `--socket=${socketPath}`,
+        "up",
+        `--auth-key=file:${keyFile}`,
+        `--advertise-tags=${options.tags.join(",")}`,
+        ...(options.hostname ? [`--hostname=${options.hostname}`] : []),
+        "--accept-dns=false",
+        "--timeout=45s",
+      ]);
+      if (up.code !== 0)
+        throw new Error(
+          `Tailscale (${name}) could not sign in: ${up.output.trim() || stderr.trim()}. Reconnect the Tailscale login: its secret may be revoked, or not allowed to create keys for ${options.tags.join(", ")}.`,
+        );
+    } finally {
+      await rm(keyFile, { force: true });
+    }
+    lastStatus = await waitFor("joining the tailnet", async () => {
+      const s = await status(socketPath);
+      return s.BackendState === "Running" ? s : undefined;
+    });
+    watchIdle();
+  }
+
+  async function ensure(): Promise<void> {
+    lastUsed = Date.now();
+    if (daemon && daemon.exitCode === null && lastStatus && !starting) return;
+    if (!starting)
+      starting = start()
+        .catch(async (error) => {
+          await stop();
+          throw error;
+        })
+        .finally(() => {
+          starting = undefined;
+        });
+    await starting;
+  }
+
+  function watchIdle(): void {
+    if (idleTimer) return;
+    idleTimer = setInterval(
+      () => {
+        if (open === 0 && Date.now() - lastUsed >= idleMs) void stop();
+      },
+      Math.max(1_000, Math.min(idleMs / 2, 30_000)),
+    );
+    idleTimer.unref?.();
+  }
+
+  async function stop(): Promise<void> {
+    if (idleTimer) clearInterval(idleTimer);
+    idleTimer = undefined;
+    const running = daemon;
+    daemon = undefined;
+    lastStatus = undefined;
+    if (!running) return;
+    // Logging out removes the ephemeral device now, not when Tailscale
+    // notices it went quiet.
+    await logout(socketPath).catch(() => {});
+    running.kill("SIGTERM");
+    await new Promise<void>((resolve) => {
+      if (running.exitCode !== null) return resolve();
+      const timer = setTimeout(() => {
+        running.kill("SIGKILL");
+        resolve();
+      }, 5_000);
+      running.once("exit", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+    await rm(socketPath, { force: true });
+  }
+
+  async function addressOf(host: string): Promise<string> {
+    await ensure();
+    let address = lastStatus ? deviceAddress(lastStatus, host) : undefined;
+    if (!address) {
+      // A device that joined since the last look.
+      lastStatus = await status(socketPath);
+      address = deviceAddress(lastStatus, host);
+    }
+    if (!address)
+      throw new Error(
+        `Tailscale (${name}): ${host} is not a device on this tailnet. Use its MagicDNS name or Tailscale address.`,
+      );
+    return address;
+  }
+
+  async function dialChecked(host: string, port: number, signal?: AbortSignal): Promise<Duplex> {
+    const address = isTailnetAddress(host) ? (await ensure(), host) : await addressOf(host);
+    let stream: Duplex;
+    try {
+      stream = await localDial(socketPath, address, port, signal);
+    } catch (error) {
+      const detail = error instanceof LocalApiError ? error.message : String(error);
+      throw new Error(
+        `Tailscale (${name}): ${host}:${port} is not reachable (${detail}). Check that the tailnet's access rules let ${options.tags.join(", ")} reach that port, and that the device is online.`,
+      );
+    }
+    open++;
+    lastUsed = Date.now();
+    stream.once("close", () => {
+      open--;
+      lastUsed = Date.now();
+    });
+    return stream;
+  }
+
+  const dial: Dial = (host, port, signal) => dialChecked(host, port, signal);
+
+  return {
+    fetch: fetchOver(dial, async (host) => (isTailnetAddress(host) ? host : addressOf(host))),
+    dial: (host: string, port: number, dialOptions?: DialOptions) =>
+      dialChecked(host, port, dialOptions?.signal),
+    // Every host this network reaches is a device of the tailnet, which
+    // Tailscale encrypts to end to end; anything else it refuses to dial.
+    secures: () => true,
+    close: stop,
+    get running() {
+      return daemon !== undefined && daemon.exitCode === null;
+    },
+  };
+}
+
+/**
+ * The node's environment: this process's, less anything that would send
+ * its traffic through a proxy or carry a secret it does not need.
+ */
+function cleanEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const key of ["PATH", "HOME", "TMPDIR", "LANG", "TZ"])
+    if (process.env[key] !== undefined) env[key] = process.env[key];
+  return env;
+}

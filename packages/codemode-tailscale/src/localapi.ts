@@ -1,0 +1,234 @@
+/**
+ * tailscaled's LocalAPI, spoken over its Unix socket. Nothing here opens
+ * a TCP port: the socket is a file in a folder only this process's user
+ * may enter, so no other user on the machine can drive the node or use
+ * its connections.
+ *
+ * Two calls are used: `status`, to know the node is up and which devices
+ * the tailnet has, and `dial`, which asks the node for a TCP stream to a
+ * device. The dial is the one `tailscale nc` makes: an HTTP upgrade to
+ * `ts-dial` that hands the socket over as the stream once it answers 101.
+ */
+
+import { connect, type Socket } from "node:net";
+
+/** The host name tailscaled's own clients put in LocalAPI requests. */
+const LOCALAPI_HOST = "local-tailscaled.sock";
+const MAX_HEADER_BYTES = 64 * 1024;
+
+export interface PeerStatus {
+  DNSName?: string;
+  HostName?: string;
+  TailscaleIPs?: string[];
+  Online?: boolean;
+}
+
+export interface NodeStatus {
+  BackendState?: string;
+  Self?: PeerStatus;
+  Peer?: Record<string, PeerStatus>;
+  MagicDNSSuffix?: string;
+  CurrentTailnet?: { MagicDNSSuffix?: string } | null;
+}
+
+/** A LocalAPI refusal: the node answered, with this status and text. */
+export class LocalApiError extends Error {
+  override name = "LocalApiError";
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+function open(socketPath: string, signal?: AbortSignal): Promise<Socket> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new Error("aborted"));
+      return;
+    }
+    const socket = connect({ path: socketPath });
+    const onAbort = () => {
+      socket.destroy();
+      reject(signal?.reason ?? new Error("aborted"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    socket.once("connect", () => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve(socket);
+    });
+    socket.once("error", (error) => {
+      signal?.removeEventListener("abort", onAbort);
+      reject(error);
+    });
+  });
+}
+
+interface Head {
+  status: number;
+  headers: Map<string, string>;
+  /** Bytes that arrived after the header, which belong to the body or stream. */
+  rest: Buffer;
+}
+
+/** Read an HTTP/1.1 response head off `socket`, keeping what follows it. */
+function readHead(socket: Socket): Promise<Head> {
+  return new Promise((resolve, reject) => {
+    let buffered = Buffer.alloc(0);
+    const cleanup = () => {
+      socket.off("data", onData);
+      socket.off("error", onError);
+      socket.off("end", onEnd);
+    };
+    const onError = (error: Error) => {
+      cleanup();
+      reject(error);
+    };
+    const onEnd = () => {
+      cleanup();
+      reject(new Error("tailscaled closed the connection before answering"));
+    };
+    const onData = (chunk: Buffer) => {
+      buffered = Buffer.concat([buffered, chunk]);
+      const end = buffered.indexOf("\r\n\r\n");
+      if (end === -1) {
+        if (buffered.length > MAX_HEADER_BYTES) {
+          cleanup();
+          socket.destroy();
+          reject(new Error("tailscaled answered with an oversized header"));
+        }
+        return;
+      }
+      cleanup();
+      socket.pause();
+      const [statusLine, ...lines] = buffered
+        .subarray(0, end)
+        .toString("latin1")
+        .split("\r\n");
+      const status = Number(statusLine.split(" ")[1]);
+      const headers = new Map<string, string>();
+      for (const line of lines) {
+        const colon = line.indexOf(":");
+        if (colon > 0)
+          headers.set(
+            line.slice(0, colon).trim().toLowerCase(),
+            line.slice(colon + 1).trim(),
+          );
+      }
+      resolve({ status, headers, rest: buffered.subarray(end + 4) });
+    };
+    socket.on("data", onData);
+    socket.once("error", onError);
+    socket.once("end", onEnd);
+  });
+}
+
+function request(
+  socket: Socket,
+  method: string,
+  path: string,
+  headers: Record<string, string> = {},
+): void {
+  const lines = [
+    `${method} ${path} HTTP/1.1`,
+    `Host: ${LOCALAPI_HOST}`,
+    // tailscaled refuses LocalAPI calls that look like they came from a
+    // browser; this is how its own CLI says it is not one.
+    "Sec-Tailscale: localapi",
+    ...Object.entries(headers).map(([name, value]) => `${name}: ${value}`),
+    "",
+    "",
+  ];
+  socket.write(lines.join("\r\n"));
+}
+
+/** Read a whole non-upgraded response body, by Content-Length or to the end. */
+async function readBody(socket: Socket, head: Head): Promise<string> {
+  const length = Number(head.headers.get("content-length"));
+  const chunks: Buffer[] = [head.rest];
+  let size = head.rest.length;
+  if (Number.isFinite(length) && size >= length)
+    return Buffer.concat(chunks).subarray(0, length).toString("utf8");
+  socket.resume();
+  await new Promise<void>((resolve, reject) => {
+    socket.on("data", (chunk: Buffer) => {
+      chunks.push(chunk);
+      size += chunk.length;
+      if (Number.isFinite(length) && size >= length) resolve();
+    });
+    socket.once("end", () => resolve());
+    socket.once("error", reject);
+  });
+  const body = Buffer.concat(chunks);
+  return (Number.isFinite(length) ? body.subarray(0, length) : body).toString(
+    "utf8",
+  );
+}
+
+/** One LocalAPI call that answers JSON. */
+async function call<T>(
+  socketPath: string,
+  method: string,
+  path: string,
+  signal?: AbortSignal,
+): Promise<T> {
+  const socket = await open(socketPath, signal);
+  try {
+    request(socket, method, path, {
+      Connection: "close",
+      "Content-Length": "0",
+    });
+    const head = await readHead(socket);
+    const body = await readBody(socket, head);
+    if (head.status < 200 || head.status >= 300)
+      throw new LocalApiError(head.status, body.trim());
+    return (body ? JSON.parse(body) : undefined) as T;
+  } finally {
+    socket.destroy();
+  }
+}
+
+export function status(
+  socketPath: string,
+  signal?: AbortSignal,
+): Promise<NodeStatus> {
+  return call<NodeStatus>(socketPath, "GET", "/localapi/v0/status", signal);
+}
+
+export async function logout(socketPath: string): Promise<void> {
+  await call(socketPath, "POST", "/localapi/v0/logout");
+}
+
+/**
+ * A TCP stream to `host:port` through the node. Answers the socket to
+ * tailscaled itself, which carries the stream once the node has dialed.
+ */
+export async function dial(
+  socketPath: string,
+  host: string,
+  port: number,
+  signal?: AbortSignal,
+): Promise<Socket> {
+  const socket = await open(socketPath, signal);
+  try {
+    request(socket, "POST", "/localapi/v0/dial", {
+      Upgrade: "ts-dial",
+      Connection: "upgrade",
+      "Dial-Host": host,
+      "Dial-Port": String(port),
+      "Content-Length": "0",
+    });
+    const head = await readHead(socket);
+    if (head.status !== 101) {
+      const body = await readBody(socket, head).catch(() => "");
+      throw new LocalApiError(head.status, body.trim());
+    }
+    if (head.rest.length > 0) socket.unshift(head.rest);
+    socket.resume();
+    return socket;
+  } catch (error) {
+    socket.destroy();
+    throw error;
+  }
+}

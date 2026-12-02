@@ -166,6 +166,19 @@
         "@shiftlabs/codemode": ">0.46.0",
       },
     },
+    "packages/codemode-tailscale": {
+      "name": "@shiftlabs/codemode-tailscale",
+      "version": "0.1.0",
+      "devDependencies": {
+        "@shiftlabs/codemode": "workspace:*",
+        "@types/bun": "^1.2.17",
+        "@types/node": "^25.5.0",
+        "typescript": "^5.8.0",
+      },
+      "peerDependencies": {
+        "@shiftlabs/codemode": ">0.48.0",
+      },
+    },
     "packages/codemode-websearch": {
       "name": "@shiftlabs/codemode-websearch",
       "version": "0.1.0",
@@ -335,6 +348,8 @@
     "@shiftlabs/codemode-node": ["@shiftlabs/codemode-node@workspace:packages/codemode-node"],
 
     "@shiftlabs/codemode-powershell": ["@shiftlabs/codemode-powershell@workspace:packages/codemode-powershell"],
+
+    "@shiftlabs/codemode-tailscale": ["@shiftlabs/codemode-tailscale@workspace:packages/codemode-tailscale"],
 
     "@shiftlabs/codemode-websearch": ["@shiftlabs/codemode-websearch@workspace:packages/codemode-websearch"],
 

@@ -1,0 +1,165 @@
+/**
+ * `fetch` over streams a network dials, for a network that is not this
+ * process's own: each request opens its own stream through `dial`, speaks
+ * HTTP/1.1 on it (TLS first for https, checked against the URL's name),
+ * and closes it with the response. `node:http` does the HTTP, through an
+ * agent whose only connection is that stream, so it runs the same under
+ * Node and Bun.
+ *
+ * Redirects are never followed: a 3xx is answered as it is with
+ * `redirect: "manual"`, and fails the request otherwise, so a request
+ * reaches the host it named and no other.
+ */
+
+import { Agent as HttpAgent, request as httpRequest } from "node:http";
+import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
+import type { Duplex } from "node:stream";
+import { connect as tlsConnect } from "node:tls";
+
+export type Dial = (
+  host: string,
+  port: number,
+  signal?: AbortSignal,
+) => Promise<Duplex>;
+
+/** An agent that hands `node:http` one stream already open. */
+function agentOver(stream: Duplex, secure: boolean): HttpAgent {
+  const Base = secure ? HttpsAgent : HttpAgent;
+  const agent = new Base({ keepAlive: false });
+  (agent as unknown as { createConnection: unknown }).createConnection = (
+    _options: unknown,
+    callback?: (error: Error | null, socket: Duplex) => void,
+  ) => {
+    queueMicrotask(() => callback?.(null, stream));
+    return stream;
+  };
+  return agent;
+}
+
+async function bodyOf(init: RequestInit | undefined): Promise<Buffer | undefined> {
+  const body = init?.body;
+  if (body === undefined || body === null) return undefined;
+  if (typeof body === "string") return Buffer.from(body);
+  if (body instanceof URLSearchParams) return Buffer.from(body.toString());
+  if (body instanceof ArrayBuffer) return Buffer.from(body);
+  if (ArrayBuffer.isView(body))
+    return Buffer.from(body.buffer, body.byteOffset, body.byteLength);
+  if (body instanceof Blob) return Buffer.from(await body.arrayBuffer());
+  // A stream or form body is read whole: requests through a dialed
+  // network are made by actions, which send bounded bodies.
+  return Buffer.from(await new Response(body as BodyInit).arrayBuffer());
+}
+
+function headersOf(init: RequestInit | undefined, request?: Request): Headers {
+  const headers = new Headers(request?.headers);
+  for (const [name, value] of new Headers(init?.headers)) headers.set(name, value);
+  return headers;
+}
+
+/**
+ * A `fetch` whose every request goes through `dial`. `resolve` turns the
+ * URL's host into what is dialed (an address the network checked);
+ * the URL's own name stays the TLS server name and the `Host` header.
+ */
+export function fetchOver(
+  dial: Dial,
+  resolve: (hostname: string) => Promise<string>,
+): typeof globalThis.fetch {
+  const fetch = async (
+    ...[input, init]: Parameters<typeof globalThis.fetch>
+  ): Promise<Response> => {
+    const request = input instanceof Request ? input : undefined;
+    const url = new URL(request ? request.url : input.toString());
+    if (url.protocol !== "http:" && url.protocol !== "https:")
+      throw new TypeError(`fetch over a dialed network takes http and https, not ${url.protocol}`);
+    const secure = url.protocol === "https:";
+    const port = Number(url.port || (secure ? 443 : 80));
+    const signal = init?.signal ?? request?.signal ?? undefined;
+    const method = (init?.method ?? request?.method ?? "GET").toUpperCase();
+    const redirect = init?.redirect ?? request?.redirect ?? "follow";
+    const body =
+      (await bodyOf(init)) ??
+      (request && request.body ? Buffer.from(await request.arrayBuffer()) : undefined);
+    const headers = headersOf(init, request);
+    if (body && !headers.has("content-length"))
+      headers.set("content-length", String(body.length));
+
+    const address = await resolve(url.hostname.replace(/^\[|\]$/g, ""));
+    let stream = await dial(address, port, signal);
+    if (secure) {
+      const raw = stream;
+      stream = await new Promise<Duplex>((done, fail) => {
+        const tls = tlsConnect({ socket: raw, servername: url.hostname, ALPNProtocols: ["http/1.1"] });
+        tls.once("secureConnect", () => done(tls));
+        tls.once("error", fail);
+      });
+    }
+
+    return new Promise<Response>((done, fail) => {
+      const send = secure ? httpsRequest : httpRequest;
+      const req = send(
+        {
+          method,
+          host: url.hostname,
+          port,
+          path: `${url.pathname}${url.search}`,
+          headers: Object.fromEntries(headers),
+          agent: agentOver(stream, secure),
+          ...(signal ? { signal } : {}),
+        },
+        (res) => {
+          const status = res.statusCode ?? 0;
+          const responseHeaders = new Headers();
+          for (const [name, value] of Object.entries(res.headers)) {
+            if (value === undefined) continue;
+            for (const one of Array.isArray(value) ? value : [value])
+              responseHeaders.append(name, one);
+          }
+          if (status >= 300 && status < 400 && redirect !== "manual") {
+            res.resume();
+            stream.destroy();
+            fail(new TypeError(`${url.origin} answered a redirect, which is not followed`));
+            return;
+          }
+          const nullBody = method === "HEAD" || [101, 204, 205, 304].includes(status);
+          const readable = nullBody
+            ? null
+            : new ReadableStream<Uint8Array>({
+                start(controller) {
+                  res.on("data", (chunk: Buffer) => controller.enqueue(new Uint8Array(chunk)));
+                  res.once("end", () => {
+                    controller.close();
+                    stream.destroy();
+                  });
+                  res.once("error", (error) => {
+                    controller.error(error);
+                    stream.destroy();
+                  });
+                },
+                cancel() {
+                  res.destroy();
+                  stream.destroy();
+                },
+              });
+          if (nullBody) {
+            res.resume();
+            stream.destroy();
+          }
+          done(
+            new Response(readable, {
+              status,
+              statusText: res.statusMessage ?? "",
+              headers: responseHeaders,
+            }),
+          );
+        },
+      );
+      req.once("error", (error) => {
+        stream.destroy();
+        fail(error);
+      });
+      req.end(body);
+    });
+  };
+  return Object.assign(fetch, { preconnect: () => {} });
+}
