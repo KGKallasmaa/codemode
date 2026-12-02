@@ -203,6 +203,30 @@ export function deviceAddress(
   return undefined;
 }
 
+/**
+ * How the node signs in. `--shields-up`: it accepts no connection from
+ * the tailnet. The node only ever dials out, and in userspace mode
+ * tailscaled would otherwise hand an incoming connection to whatever
+ * listens on this machine's loopback (tailscale/tailscale#1454), the
+ * host's own services included, should a policy ever let a peer in.
+ */
+export function upArgs(
+  socketPath: string,
+  keyFile: string,
+  options: Pick<TailscaleOptions, "tags" | "hostname">,
+): string[] {
+  return [
+    `--socket=${socketPath}`,
+    "up",
+    `--auth-key=file:${keyFile}`,
+    `--advertise-tags=${options.tags.join(",")}`,
+    ...(options.hostname ? [`--hostname=${options.hostname}`] : []),
+    "--shields-up",
+    "--accept-dns=false",
+    "--timeout=45s",
+  ];
+}
+
 export function tailscale(options: TailscaleOptions): TailscaleNetwork {
   const name = options.name ?? options.tags[0] ?? "tailscale";
   const idleMs = options.idleMs ?? 5 * 60_000;
@@ -309,15 +333,7 @@ export function tailscale(options: TailscaleOptions): TailscaleNetwork {
       : options.authKey;
     await writeFile(keyFile, key, { mode: 0o600 });
     try {
-      const up = await run(cli, [
-        `--socket=${socketPath}`,
-        "up",
-        `--auth-key=file:${keyFile}`,
-        `--advertise-tags=${options.tags.join(",")}`,
-        ...(options.hostname ? [`--hostname=${options.hostname}`] : []),
-        "--accept-dns=false",
-        "--timeout=45s",
-      ]);
+      const up = await run(cli, upArgs(socketPath, keyFile, options));
       if (up.code !== 0)
         throw new NetworkRefused(
           `Tailscale (${name}) could not sign in: ${up.output.trim() || stderr.trim()}. Reconnect the Tailscale login: its secret may be revoked, or not allowed to create keys for ${options.tags.join(", ")}.`,
@@ -393,7 +409,7 @@ export function tailscale(options: TailscaleOptions): TailscaleNetwork {
     }
     if (!address)
       throw new NetworkRefused(
-        `Tailscale (${name}): ${host} is not a device on this tailnet. Use its MagicDNS name or Tailscale address.`,
+        `Tailscale (${name}): ${host} is not a device this network can reach: it is not on the tailnet, or the tailnet's access rules give ${options.tags.join(", ")} no way to it. Name a device by its MagicDNS name or Tailscale address.`,
       );
     return address;
   }

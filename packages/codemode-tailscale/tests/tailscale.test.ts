@@ -25,6 +25,7 @@ import {
   assertPrivateDir,
   deviceAddress,
   isTailnetAddress,
+  upArgs,
 } from "../src/index.js";
 import { dial, LocalApiError, status } from "../src/localapi.js";
 
@@ -243,5 +244,18 @@ describe("the node's folder", () => {
       () => assertPrivateDir(shared),
       /other users on this machine could enter it/,
     );
+  });
+});
+
+describe("signing in", () => {
+  it("accepts no connection from the tailnet, takes the key from a file and names its tags", () => {
+    const args = upArgs("/n/s.sock", "/n/authkey", {
+      tags: ["tag:vex-orders"],
+      hostname: "vex-orders",
+    });
+    assert.ok(args.includes("--shields-up"));
+    assert.ok(args.includes("--auth-key=file:/n/authkey"));
+    assert.ok(args.includes("--advertise-tags=tag:vex-orders"));
+    assert.ok(!args.some((a) => a.includes("tskey-")));
   });
 });
