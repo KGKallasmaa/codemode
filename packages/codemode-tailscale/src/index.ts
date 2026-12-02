@@ -319,7 +319,7 @@ export function tailscale(options: TailscaleOptions): TailscaleNetwork {
         "--timeout=45s",
       ]);
       if (up.code !== 0)
-        throw new Error(
+        throw new NetworkRefused(
           `Tailscale (${name}) could not sign in: ${up.output.trim() || stderr.trim()}. Reconnect the Tailscale login: its secret may be revoked, or not allowed to create keys for ${options.tags.join(", ")}.`,
         );
     } finally {
