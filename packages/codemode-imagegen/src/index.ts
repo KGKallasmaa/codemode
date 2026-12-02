@@ -22,6 +22,7 @@ import {
   imageFacts,
   keyedProviders,
   namedProvider,
+  networkFetch,
   type PluginFunction,
   readLocalImage,
   routerConnectionFields,
@@ -254,6 +255,7 @@ export function imagegen(
 
   /** An image's bytes, fetched without the key from one of the provider's download hosts when it is a link. */
   async function bytesOf(
+    ctx: ActionContext,
     provider: ImageProvider,
     produced: ProducedImage,
   ): Promise<Uint8Array> {
@@ -269,7 +271,7 @@ export function imagegen(
       );
     const response = await downloadResource(url.href, {
       allowedOrigins: [url.origin],
-      fetch: globalThis.fetch,
+      fetch: networkFetch(ctx),
     });
     if (!response.ok)
       throw new Error(
@@ -318,7 +320,7 @@ export function imagegen(
       );
     const written = [];
     for (const one of produced) {
-      const bytes = await bytesOf(provider, one);
+      const bytes = await bytesOf(ctx, provider, one);
       const facts = imageFacts(bytes);
       if (!facts)
         throw new Error(

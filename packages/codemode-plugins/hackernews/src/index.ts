@@ -1,10 +1,16 @@
-import { type CodemodePluginAPI, pathSegment } from "@shiftlabs/codemode";
+import {
+  type ActionContext,
+  type CodemodePluginAPI,
+  networkFetch,
+  pathSegment,
+} from "@shiftlabs/codemode";
 import * as t from "typebox";
 
 const ALGOLIA_URL = "https://hn.algolia.com/api/v1";
 const FIREBASE_URL = "https://hacker-news.firebaseio.com/v0";
 
 async function algoliaRequest(
+  ctx: ActionContext,
   endpoint: string,
   qs?: Record<string, unknown>,
 ): Promise<unknown> {
@@ -14,14 +20,17 @@ async function algoliaRequest(
       if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
     }
   }
-  const res = await fetch(url.toString());
+  const res = await networkFetch(ctx)(url.toString());
   if (!res.ok)
     throw new Error(`HN API error ${res.status}: ${await res.text()}`);
   return res.json();
 }
 
-async function firebaseRequest(endpoint: string): Promise<unknown> {
-  const res = await fetch(`${FIREBASE_URL}/${endpoint}.json`);
+async function firebaseRequest(
+  ctx: ActionContext,
+  endpoint: string,
+): Promise<unknown> {
+  const res = await networkFetch(ctx)(`${FIREBASE_URL}/${endpoint}.json`);
   if (!res.ok)
     throw new Error(`HN Firebase API error ${res.status}: ${await res.text()}`);
   return res.json();
@@ -43,8 +52,8 @@ export default function hackernews(rl: CodemodePluginAPI) {
       },
       { additionalProperties: false },
     ),
-    async execute(input) {
-      return firebaseRequest(
+    async execute(input, ctx) {
+      return firebaseRequest(ctx, 
         `item/${pathSegment((input as { articleId: string }).articleId)}`,
       );
     },
@@ -61,12 +70,12 @@ export default function hackernews(rl: CodemodePluginAPI) {
       },
       { additionalProperties: false },
     ),
-    async execute(input) {
+    async execute(input, ctx) {
       const { query, tags, limit } = (input ?? {}) as Record<string, unknown>;
       const qs: Record<string, unknown> = { query };
       if (tags) qs.tags = tags;
       if (limit) qs.hitsPerPage = limit;
-      const data = (await algoliaRequest("search", qs)) as Record<
+      const data = (await algoliaRequest(ctx, "search", qs)) as Record<
         string,
         unknown
       >;
@@ -83,8 +92,8 @@ export default function hackernews(rl: CodemodePluginAPI) {
       },
       { additionalProperties: false },
     ),
-    async execute(input) {
-      return firebaseRequest(
+    async execute(input, ctx) {
+      return firebaseRequest(ctx, 
         `user/${pathSegment((input as { username: string }).username)}`,
       );
     },
@@ -99,11 +108,11 @@ export default function hackernews(rl: CodemodePluginAPI) {
       },
       { additionalProperties: false },
     ),
-    async execute(input) {
+    async execute(input, ctx) {
       const { limit = 30 } = (input ?? {}) as { limit?: number };
-      const ids = (await firebaseRequest("topstories")) as number[];
+      const ids = (await firebaseRequest(ctx, "topstories")) as number[];
       const items = await Promise.all(
-        ids.slice(0, limit).map((id) => firebaseRequest(`item/${id}`)),
+        ids.slice(0, limit).map((id) => firebaseRequest(ctx, `item/${id}`)),
       );
       return items;
     },
@@ -118,11 +127,11 @@ export default function hackernews(rl: CodemodePluginAPI) {
       },
       { additionalProperties: false },
     ),
-    async execute(input) {
+    async execute(input, ctx) {
       const { limit = 30 } = (input ?? {}) as { limit?: number };
-      const ids = (await firebaseRequest("newstories")) as number[];
+      const ids = (await firebaseRequest(ctx, "newstories")) as number[];
       const items = await Promise.all(
-        ids.slice(0, limit).map((id) => firebaseRequest(`item/${id}`)),
+        ids.slice(0, limit).map((id) => firebaseRequest(ctx, `item/${id}`)),
       );
       return items;
     },
@@ -137,11 +146,11 @@ export default function hackernews(rl: CodemodePluginAPI) {
       },
       { additionalProperties: false },
     ),
-    async execute(input) {
+    async execute(input, ctx) {
       const { limit = 30 } = (input ?? {}) as { limit?: number };
-      const ids = (await firebaseRequest("beststories")) as number[];
+      const ids = (await firebaseRequest(ctx, "beststories")) as number[];
       const items = await Promise.all(
-        ids.slice(0, limit).map((id) => firebaseRequest(`item/${id}`)),
+        ids.slice(0, limit).map((id) => firebaseRequest(ctx, `item/${id}`)),
       );
       return items;
     },

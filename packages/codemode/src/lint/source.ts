@@ -52,6 +52,8 @@ export interface SourceFacts {
   envLogins: Array<{ name: string; line: number }>;
   /** Imports of a module that starts programs, and `Bun.spawn` calls. */
   subprocess: Array<{ module: string; line: number }>;
+  /** Calls of the global `fetch`, and `globalThis.fetch` handed on: requests past the call's network. */
+  rawFetch: number[];
   /** TLS certificate verification turned off. */
   tlsDisabled: number[];
   /** A login-named variable or field given a literal that reads as a secret. */
@@ -219,6 +221,7 @@ export function readSource(module: SourceModule): SourceFacts {
     authHeaders: [],
     envLogins: [],
     subprocess: [],
+    rawFetch: [],
     tlsDisabled: [],
     secretLiterals: [],
     capabilities: new Set(),
@@ -278,6 +281,14 @@ export function readSource(module: SourceModule): SourceFacts {
         break;
       case "MemberExpression":
       case "OptionalMemberExpression":
+        if (
+          node.object.type === "Identifier" &&
+          ["globalThis", "window", "self", "global"].includes(
+            node.object.name,
+          ) &&
+          propertyName(node) === "fetch"
+        )
+          facts.rawFetch.push(line(node));
         memberOf(facts, node, configAliases);
         break;
       case "VariableDeclarator":
@@ -784,6 +795,10 @@ function callOf(
   ) {
     const module = fixedString(resolve(node.arguments[0] as B.Node));
     if (module) importOf(facts, module, line(node));
+    return;
+  }
+  if (callee.type === "Identifier" && callee.name === "fetch") {
+    facts.rawFetch.push(line(node));
     return;
   }
   if (callee.type === "Identifier" && callee.name === "eval") {

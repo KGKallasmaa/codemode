@@ -75,14 +75,6 @@ export type {
   ExecuteResult,
 } from "./core/engine.js";
 export { ExecutionEngine } from "./core/engine.js";
-export {
-  DEFAULT_NETWORK,
-  type DialOptions,
-  internet,
-  type Network,
-  NetworkRefused,
-  networkFor,
-} from "./network/network.js";
 export type {
   BuildAuthUrlOptions,
   ExchangeCodeOptions,
@@ -257,6 +249,15 @@ export {
   pluginNameOf,
   usesOAuth,
 } from "./mcp/index.js";
+export {
+  DEFAULT_NETWORK,
+  type DialOptions,
+  internet,
+  type Network,
+  NetworkRefused,
+  networkFetch,
+  networkFor,
+} from "./network/network.js";
 export {
   isPackageError,
   PackageError,

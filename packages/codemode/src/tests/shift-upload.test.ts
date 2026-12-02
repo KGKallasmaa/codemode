@@ -6,6 +6,9 @@ import { after, afterEach, describe, it } from "node:test";
 import { putThroughGrant } from "../../../codemode-plugins/_shared/shiftUpload.js";
 import { stubFetch } from "./helpers/plugin.js";
 
+/** A context outside any engine call: no network, so this process's own fetch (stubbed here). */
+const outsideCall = {} as import("../plugin/types.js").ActionContext;
+
 const originalFetch = globalThis.fetch;
 afterEach(() => {
   globalThis.fetch = originalFetch;
@@ -31,7 +34,7 @@ describe("signed-grant upload", () => {
       seen = { url: String(input), init };
       return new Response(null, { status: 200 });
     });
-    await putThroughGrant(grant, file, "audio/mpeg");
+    await putThroughGrant(outsideCall, grant, file, "audio/mpeg");
     assert.equal(seen?.url, grant.url);
     assert.equal(seen?.init?.method, "PUT");
     const headers = new Headers(seen?.init?.headers);
@@ -49,6 +52,7 @@ describe("signed-grant upload", () => {
       return new Response(null, { status: 200 });
     });
     await putThroughGrant(
+      outsideCall,
       { ...grant, headers: { "content-type": "application/octet-stream" } },
       file,
       "audio/mpeg",
@@ -59,7 +63,7 @@ describe("signed-grant upload", () => {
   it("reports a rejected upload with its label and status", async () => {
     stubFetch(async () => new Response(null, { status: 403 }));
     await assert.rejects(
-      putThroughGrant(grant, file, "audio/mpeg", "Media upload"),
+      putThroughGrant(outsideCall, grant, file, "audio/mpeg", "Media upload"),
       /Media upload failed: HTTP 403/,
     );
   });

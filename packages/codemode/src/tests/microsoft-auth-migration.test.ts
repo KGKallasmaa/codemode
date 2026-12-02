@@ -18,6 +18,9 @@ import { createPluginAPI, type PluginFunction } from "../plugin/api.js";
 import type { ActionContext } from "../plugin/types.js";
 import { rangeResponse, stubFetch } from "./helpers/plugin.js";
 
+/** A context outside any engine call: no network, so this process's own fetch (stubbed here). */
+const outsideCall = {} as import("../plugin/types.js").ActionContext;
+
 const originalFetch = globalThis.fetch;
 afterEach(() => {
   globalThis.fetch = originalFetch;
@@ -236,7 +239,7 @@ describe("Microsoft credential migration", () => {
       "https://user:password@tenant.sharepoint.com/",
     ])
       await assert.rejects(
-        microsoftDownload("microsoftFiles", url, {
+        microsoftDownload(outsideCall, "microsoftFiles", url, {
           maxBytes: 1,
           oversize: "too large",
         }),

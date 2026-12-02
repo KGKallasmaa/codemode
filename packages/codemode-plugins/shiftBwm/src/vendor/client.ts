@@ -105,6 +105,7 @@ export class BusinessWorldModelClient {
 
   constructor(private readonly options: BwmClientOptions) {
     this.prefix = `${options.baseUrl.replace(/\/$/, "")}${BWM_ROUTE_PREFIX}`;
+    // codemode-lint-allow network/raw-fetch: vendored client; the plugin always passes its brokered fetch, which goes through the call's network, so this default is never used
     this.fetchImpl = options.fetch ?? ((input, init) => fetch(input, init));
   }
 

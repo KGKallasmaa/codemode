@@ -1,13 +1,13 @@
 import { createHmac, randomUUID } from "node:crypto";
 import { Check } from "typebox/value";
 import { AuthError } from "../auth/errors.js";
-import { isLoopbackHost } from "../auth/token.js";
 import {
   acquireOAuth2ClientToken,
   acquireOAuth2JwtToken,
   acquireOAuth2PasswordToken,
   refreshOAuth2Token,
 } from "../auth/oauth2.js";
+import { isLoopbackHost } from "../auth/token.js";
 import type { OAuthRuntimeOptions, OAuthTokens } from "../auth/types.js";
 import type { ConnectionConfig } from "../plugin/types.js";
 import { assumeAwsRole, awsAccessKey } from "./aws.js";

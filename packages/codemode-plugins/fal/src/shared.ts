@@ -3,6 +3,7 @@ import {
   type ActionContext,
   credentialJson,
   type HttpMethod,
+  networkFetch,
   pathSegment,
 } from "@shiftlabs/codemode";
 import * as t from "typebox";
@@ -283,6 +284,7 @@ function mediaUrl(value: string): URL {
 }
 
 async function download(
+  ctx: ActionContext,
   value: string,
 ): Promise<{ bytes: Uint8Array; mime: string }> {
   const signal = AbortSignal.timeout(60_000);
@@ -292,7 +294,7 @@ async function download(
     const inline = url.startsWith("data:");
     if (!inline) url = mediaUrl(url).href;
     // No API credential is attached to either CDN or inline media reads.
-    response = await fetch(url, {
+    response = await networkFetch(ctx)(url, {
       signal,
       redirect: "manual",
       credentials: "omit",
@@ -332,6 +334,7 @@ async function download(
 
 /** Shared by generation and queue.result so file handling and partial-failure reporting agree. */
 export async function savedResult(
+  ctx: ActionContext,
   output: Record<string, unknown>,
   model: string,
   requestId: string,
@@ -345,7 +348,7 @@ export async function savedResult(
     if (kind && !media.length) throw new Error("fal: model returned no media");
     for (const ref of media) {
       try {
-        const { bytes, mime } = await download(ref.url);
+        const { bytes, mime } = await download(ctx, ref.url);
         files.push(
           writeMediaFile({
             bytes,

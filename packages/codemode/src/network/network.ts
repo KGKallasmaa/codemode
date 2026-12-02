@@ -50,6 +50,17 @@ export class NetworkRefused extends Error {
   override name = "NetworkRefused";
 }
 
+/**
+ * The `fetch` an action makes a request with: its call's network, or
+ * this process's own outside a call the engine dispatched (a plugin's
+ * own test calling `execute` directly).
+ */
+export function networkFetch(ctx: {
+  network?: Network;
+}): typeof globalThis.fetch {
+  return ctx.network?.fetch ?? globalThis.fetch;
+}
+
 /** The network a connection that names none goes through. */
 export const DEFAULT_NETWORK = "internet";
 

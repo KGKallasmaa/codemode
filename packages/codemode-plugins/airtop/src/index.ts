@@ -3,7 +3,7 @@ import {
   credentialJson,
   type HttpMethod,
   pathSegment,
-  type CodemodePluginAPI,
+  type CodemodePluginAPI, networkFetch
 } from "@shiftlabs/codemode";
 import { airtopCredential } from "./credentials.js";
 import * as t from "typebox";
@@ -808,7 +808,7 @@ export default function airtop(rl: CodemodePluginAPI) {
       } = input as Record<string, unknown>;
 
       // Fetch the file: a public, credential-free download of a caller URL
-      const fileRes = await fetch(url as string);
+      const fileRes = await networkFetch(ctx)(url as string);
       if (!fileRes.ok)
         throw new Error(`Failed to fetch file from ${url}: ${fileRes.status}`);
       const fileBuffer = await fileRes.arrayBuffer();

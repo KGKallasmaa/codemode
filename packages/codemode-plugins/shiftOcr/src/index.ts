@@ -99,7 +99,7 @@ async function documentFromPath(
       filename: basename(path),
     }),
   });
-  await putThroughGrant(created.upload, path, mediaType);
+  await putThroughGrant(ctx, created.upload, path, mediaType);
   await request(
     ctx,
     `/v1/services/objects/objects/${pathSegment(created.object.id)}/complete`,

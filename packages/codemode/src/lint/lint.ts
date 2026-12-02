@@ -540,6 +540,19 @@ function checkSource(
       message: `Starts programs through ${[...new Set(spawns.map((s) => s.module))].join(", ")}: use runProgram, runShell or shellRunAction from @shiftlabs/codemode/utils/cli, which bound, abort and clean up the process (${LINKS.shell})`,
     });
 
+  const fetches = facts.flatMap((f) =>
+    f.rawFetch.map((line) => where(f.file, line)),
+  );
+  if (fetches.length)
+    add({
+      ...at,
+      rule: "network/raw-fetch",
+      level: "error",
+      ...fetches[0],
+      locations: fetches,
+      message: `Calls the global fetch (${count(fetches.length, "place")}): send every request through the call's network with networkFetch(ctx), so the network the host chose for the connection (the internet, a tailnet) holds for it`,
+    });
+
   for (const f of facts)
     for (const line of f.tlsDisabled)
       add({

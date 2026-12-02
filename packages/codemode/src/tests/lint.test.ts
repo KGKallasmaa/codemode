@@ -185,6 +185,26 @@ describe("lintPackage", () => {
       "index.ts": `const CP = "node:child_process";\nconst { spawn } = require(CP);\n${CLEAN}`,
     });
     assert.deepEqual(rules(spawning), ["source/subprocess"]);
+    // A request past the call's network: a global fetch call, or the
+    // global fetch handed on; networkFetch(ctx) is the way out.
+    const fetching = await lint({
+      "index.ts": `async function ping(url) { return fetch(url); }\n${CLEAN}`,
+    });
+    assert.deepEqual(rules(fetching), ["network/raw-fetch"]);
+    const handedOn = await lint({
+      "index.ts": `const transport = { fetch: globalThis.fetch };\n${CLEAN}`,
+    });
+    assert.deepEqual(rules(handedOn), ["network/raw-fetch"]);
+    const throughNetwork = await lint({
+      "index.ts": `import { networkFetch } from "@shiftlabs/codemode";\nasync function ping(ctx, url) { return networkFetch(ctx)(url); }\n${CLEAN}`,
+    });
+    assert.deepEqual(rules(throughNetwork), []);
+    const allowed = await lint({
+      "index.ts": `// codemode-lint-allow network/raw-fetch: a default the plugin never uses\nconst fallback = (u) => fetch(u);\n${CLEAN}`,
+    });
+    // Allowed with a reason: a warning that says why, no longer an error.
+    assert.deepEqual(rules(allowed, "error"), []);
+    assert.deepEqual(rules(allowed, "warning"), ["network/raw-fetch"]);
     const named = await lint({
       "index.ts":
         'const NAME = "orders";\nexport default { name: NAME, version: "1", actions: build() };\n',

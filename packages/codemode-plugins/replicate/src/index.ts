@@ -24,6 +24,7 @@ import {
   type CodemodePluginAPI,
   credentialJson,
   imageDataUrl,
+  networkFetch,
   pathSegments,
   pathWithin,
 } from "@shiftlabs/codemode";
@@ -150,7 +151,7 @@ async function runPrediction(opts: {
       failures.push({ url: String(url), reason: "non-string output" });
       continue;
     }
-    const imgRes = await fetch(url);
+    const imgRes = await networkFetch(ctx)(url);
     if (!imgRes.ok) {
       failures.push({
         url,
