@@ -21,7 +21,7 @@ import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import type { CredentialBrokerCall } from "../credentials/transport.js";
 import { credentialJson, staticCredential } from "../index.js";
-import type { Network } from "../network/network.js";
+import { type Network, NetworkRefused } from "../network/network.js";
 import type { PluginFunction } from "../plugin/api.js";
 import type { ConnectionConfig } from "../plugin/types.js";
 import { Codemode } from "../sdk.js";
@@ -83,10 +83,7 @@ function recordingNetwork(secures?: (url: URL) => boolean) {
   return { network, urls };
 }
 
-function connection(
-  baseUrl: string,
-  network?: string,
-): ConnectionConfig {
+function connection(baseUrl: string, network?: string): ConnectionConfig {
   return {
     name: "probe",
     plugin: "probe",
@@ -148,14 +145,12 @@ describe("the network a connection names", () => {
       networks: { acme: acme.network },
     });
     try {
-      assert.deepEqual(
-        (await rl.execute("return await probe.get()")).result,
-        { via: "network" },
-      );
-      assert.deepEqual(
-        (await rl.execute("return await probe.raw()")).result,
-        { via: "network" },
-      );
+      assert.deepEqual((await rl.execute("return await probe.get()")).result, {
+        via: "network",
+      });
+      assert.deepEqual((await rl.execute("return await probe.raw()")).result, {
+        via: "network",
+      });
       assert.deepEqual(acme.urls, [
         "https://grafana.acme/api/items",
         "https://example.test/raw",
@@ -197,7 +192,10 @@ describe("plain http", () => {
     });
     try {
       const out = await rl.execute("return await probe.get()");
-      assert.match(out.error ?? "", /Plain http is sent only through a network/);
+      assert.match(
+        out.error ?? "",
+        /Plain http is sent only through a network/,
+      );
       assert.deepEqual(global, []);
     } finally {
       rl.dispose();
@@ -250,8 +248,42 @@ describe("plain http", () => {
     });
     try {
       const out = await rl.execute("return await probe.get()");
-      assert.match(out.error ?? "", /Plain http is sent only through a network/);
+      assert.match(
+        out.error ?? "",
+        /Plain http is sent only through a network/,
+      );
       assert.deepEqual(tailnet.urls, []);
+    } finally {
+      rl.dispose();
+    }
+  });
+});
+
+describe("a network's refusal", () => {
+  it("reaches the caller in the network's own words, not as an unknown outcome", async () => {
+    const refusing: Network = {
+      fetch: Object.assign(
+        async () => {
+          throw new NetworkRefused(
+            "Tailscale (tag:vex-ops): grafana is not a device on this tailnet",
+          );
+        },
+        { preconnect: () => {} },
+      ),
+      async dial() {
+        throw new NetworkRefused("not dialed");
+      },
+      secures: () => true,
+    };
+    const rl = Codemode.create({
+      plugins: [probe],
+      connections: [connection("http://grafana.tailnet.ts.net:3000/", "ops")],
+      networks: { ops: refusing },
+    });
+    try {
+      const out = await rl.execute("return await probe.get()");
+      assert.match(out.error ?? "", /grafana is not a device on this tailnet/);
+      assert.doesNotMatch(out.error ?? "", /remote outcome may be unknown/);
     } finally {
       rl.dispose();
     }

@@ -126,7 +126,9 @@ async function withClient<T>(
         network,
         ctx.signal,
       ) as unknown as import("node:net").Socket,
-    connectionTimeoutMillis: 30_000,
+    // Past a private network's start (a tailnet node's first sign-in),
+    // so its own reason for refusing reaches the caller, not this timeout.
+    connectionTimeoutMillis: 90_000,
     statement_timeout: 60_000,
   });
   const stop = () => void client.end().catch(() => {});

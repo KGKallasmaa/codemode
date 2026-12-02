@@ -143,27 +143,56 @@ function request(
   socket.write(lines.join("\r\n"));
 }
 
-/** Read a whole non-upgraded response body, by Content-Length or to the end. */
+/**
+ * Read a whole non-upgraded response body: by Content-Length, or, as
+ * tailscaled answers most calls, chunked; otherwise to the end.
+ */
 async function readBody(socket: Socket, head: Head): Promise<string> {
   const length = Number(head.headers.get("content-length"));
-  const chunks: Buffer[] = [head.rest];
-  let size = head.rest.length;
-  if (Number.isFinite(length) && size >= length)
-    return Buffer.concat(chunks).subarray(0, length).toString("utf8");
-  socket.resume();
-  await new Promise<void>((resolve, reject) => {
-    socket.on("data", (chunk: Buffer) => {
-      chunks.push(chunk);
-      size += chunk.length;
-      if (Number.isFinite(length) && size >= length) resolve();
+  const chunked = /chunked/i.test(head.headers.get("transfer-encoding") ?? "");
+  let buffered = head.rest;
+  const done = (): boolean =>
+    chunked
+      ? dechunk(buffered) !== undefined
+      : Number.isFinite(length) && buffered.length >= length;
+  if (!done()) {
+    socket.resume();
+    await new Promise<void>((resolve, reject) => {
+      socket.on("data", (chunk: Buffer) => {
+        buffered = Buffer.concat([buffered, chunk]);
+        if (done()) resolve();
+      });
+      socket.once("end", () => resolve());
+      socket.once("error", reject);
     });
-    socket.once("end", () => resolve());
-    socket.once("error", reject);
-  });
-  const body = Buffer.concat(chunks);
-  return (Number.isFinite(length) ? body.subarray(0, length) : body).toString(
-    "utf8",
-  );
+  }
+  const body = chunked
+    ? (dechunk(buffered) ?? Buffer.alloc(0))
+    : Number.isFinite(length)
+      ? buffered.subarray(0, length)
+      : buffered;
+  return body.toString("utf8");
+}
+
+/** A chunked body decoded, or undefined while its last chunk has not arrived. */
+function dechunk(data: Buffer): Buffer | undefined {
+  const parts: Buffer[] = [];
+  let at = 0;
+  for (;;) {
+    const lineEnd = data.indexOf("\r\n", at);
+    if (lineEnd === -1) return undefined;
+    const size = Number.parseInt(
+      data.subarray(at, lineEnd).toString("latin1").split(";")[0],
+      16,
+    );
+    if (!Number.isFinite(size))
+      throw new Error("tailscaled sent a malformed chunk");
+    if (size === 0) return Buffer.concat(parts);
+    const start = lineEnd + 2;
+    if (data.length < start + size + 2) return undefined;
+    parts.push(data.subarray(start, start + size));
+    at = start + size + 2;
+  }
 }
 
 /** One LocalAPI call that answers JSON. */

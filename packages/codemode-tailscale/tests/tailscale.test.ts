@@ -82,8 +82,12 @@ before(async () => {
   // The fake tailscaled: status, and dial upgraded into the device above.
   localApi = createHttpServer((req, res) => {
     if (req.url === "/localapi/v0/status") {
+      // As tailscaled answers: chunked, with no Content-Length.
       res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify(STATUS));
+      const body = JSON.stringify(STATUS);
+      const half = Math.floor(body.length / 2);
+      res.write(body.slice(0, half));
+      setTimeout(() => res.end(body.slice(half)), 5);
       return;
     }
     res.statusCode = 404;
@@ -117,7 +121,7 @@ after(() => {
 });
 
 describe("the LocalAPI", () => {
-  it("answers the node's status", async () => {
+  it("answers the node's status, which tailscaled sends chunked", async () => {
     const s = await status(socketPath);
     assert.equal(s.BackendState, "Running");
   });

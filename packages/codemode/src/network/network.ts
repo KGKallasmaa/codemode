@@ -39,6 +39,17 @@ export interface Network {
   secures?(url: URL): boolean;
 }
 
+/**
+ * A network's refusal of a request or connection before anything was
+ * sent: the host it names is not one the network reaches, or the network
+ * could not start. Its message says why, for the person who can fix it,
+ * and it reaches the caller as it is: nothing went out, so no "remote
+ * outcome may be unknown" stands in for it.
+ */
+export class NetworkRefused extends Error {
+  override name = "NetworkRefused";
+}
+
 /** The network a connection that names none goes through. */
 export const DEFAULT_NETWORK = "internet";
 

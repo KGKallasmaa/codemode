@@ -27,11 +27,12 @@ import { rm, writeFile } from "node:fs/promises";
 import { BlockList, isIP } from "node:net";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
-import type {
-  BinaryDeclarations,
-  BinaryManager,
-  DialOptions,
-  Network,
+import {
+  type BinaryDeclarations,
+  type BinaryManager,
+  type DialOptions,
+  type Network,
+  NetworkRefused,
 } from "@shiftlabs/codemode";
 import { type Dial, fetchOver } from "./fetch.js";
 import {
@@ -232,7 +233,9 @@ export function tailscale(options: TailscaleOptions): TailscaleNetwork {
     let last: unknown;
     while (Date.now() < deadline) {
       if (!daemon || daemon.exitCode !== null)
-        throw new Error(`Tailscale (${name}): tailscaled exited while ${what}`);
+        throw new NetworkRefused(
+          `Tailscale (${name}): tailscaled exited while ${what}`,
+        );
       try {
         const value = await probe();
         if (value !== undefined) return value;
@@ -241,7 +244,7 @@ export function tailscale(options: TailscaleOptions): TailscaleNetwork {
       }
       await new Promise((r) => setTimeout(r, 250));
     }
-    throw new Error(
+    throw new NetworkRefused(
       `Tailscale (${name}): timed out ${what}${last instanceof Error ? `: ${last.message}` : ""}`,
     );
   }
@@ -389,7 +392,7 @@ export function tailscale(options: TailscaleOptions): TailscaleNetwork {
       address = deviceAddress(lastStatus, host);
     }
     if (!address)
-      throw new Error(
+      throw new NetworkRefused(
         `Tailscale (${name}): ${host} is not a device on this tailnet. Use its MagicDNS name or Tailscale address.`,
       );
     return address;
@@ -409,7 +412,7 @@ export function tailscale(options: TailscaleOptions): TailscaleNetwork {
     } catch (error) {
       const detail =
         error instanceof LocalApiError ? error.message : String(error);
-      throw new Error(
+      throw new NetworkRefused(
         `Tailscale (${name}): ${host}:${port} is not reachable (${detail}). Check that the tailnet's access rules let ${options.tags.join(", ")} reach that port, and that the device is online.`,
       );
     }

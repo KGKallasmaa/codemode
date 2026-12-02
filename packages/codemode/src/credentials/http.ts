@@ -107,9 +107,12 @@ export async function sendResource(
     // Refusals the transport made before anything was sent say so; only
     // a request that may have reached the provider is transport_failed.
     if (
-      error instanceof AuthError &&
-      (error.code === "response_too_large" ||
-        error.code === "insecure_transport")
+      (error instanceof AuthError &&
+        (error.code === "response_too_large" ||
+          error.code === "insecure_transport")) ||
+      // A network's own refusal: nothing was sent. By name, so a driver
+      // built against another copy of codemode is recognized too.
+      (error instanceof Error && error.name === "NetworkRefused")
     )
       throw error;
     throw new AuthError("transport_failed");

@@ -80,6 +80,7 @@ export {
   type DialOptions,
   internet,
   type Network,
+  NetworkRefused,
   networkFor,
 } from "./network/network.js";
 export type {
