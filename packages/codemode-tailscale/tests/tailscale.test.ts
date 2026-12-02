@@ -250,6 +250,7 @@ describe("the node's folder", () => {
 describe("signing in", () => {
   it("accepts no connection from the tailnet, takes the key from a file and names its tags", () => {
     const args = upArgs("/n/s.sock", "/n/authkey", {
+      authKey: "tskey-client-abc-secret",
       tags: ["tag:vex-orders"],
       hostname: "vex-orders",
     });
@@ -262,9 +263,12 @@ describe("signing in", () => {
 
   it("signs in to a self-hosted control server when the login names one", () => {
     const args = upArgs("/n/s.sock", "/n/authkey", {
+      authKey: "hskey-auth-abc",
       tags: ["tag:vex-orders"],
       controlUrl: "https://headscale.example.com",
     });
     assert.ok(args.includes("--login-server=https://headscale.example.com"));
+    // A pre-tagged auth key carries its tags; asking again is refused by Headscale.
+    assert.ok(!args.some((a) => a.startsWith("--advertise-tags")));
   });
 });

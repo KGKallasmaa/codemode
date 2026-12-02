@@ -208,6 +208,11 @@ export function deviceAddress(
   return undefined;
 }
 
+/** Whether the secret is a Tailscale OAuth client's, not an auth key. */
+function isOAuthSecret(secret: string): boolean {
+  return secret.startsWith("tskey-client-");
+}
+
 /**
  * How the node signs in. `--shields-up`: it accepts no connection from
  * the tailnet. The node only ever dials out, and in userspace mode
@@ -218,13 +223,21 @@ export function deviceAddress(
 export function upArgs(
   socketPath: string,
   keyFile: string,
-  options: Pick<TailscaleOptions, "tags" | "hostname" | "controlUrl">,
+  options: Pick<
+    TailscaleOptions,
+    "authKey" | "tags" | "hostname" | "controlUrl"
+  >,
 ): string[] {
   return [
     `--socket=${socketPath}`,
     "up",
     `--auth-key=file:${keyFile}`,
-    `--advertise-tags=${options.tags.join(",")}`,
+    // An OAuth client's secret creates a device only with the tags it
+    // asks for; an auth key carries its own, and a control server such
+    // as Headscale refuses a device that asks for them again.
+    ...(isOAuthSecret(options.authKey)
+      ? [`--advertise-tags=${options.tags.join(",")}`]
+      : []),
     ...(options.hostname ? [`--hostname=${options.hostname}`] : []),
     ...(options.controlUrl ? [`--login-server=${options.controlUrl}`] : []),
     "--shields-up",
@@ -334,7 +347,7 @@ export function tailscale(options: TailscaleOptions): TailscaleNetwork {
     // The key goes in a file in the private folder, read once and removed:
     // a command line is readable by every user on the machine.
     const keyFile = join(options.dir, "authkey");
-    const key = options.authKey.startsWith("tskey-client-")
+    const key = isOAuthSecret(options.authKey)
       ? `${options.authKey}?ephemeral=true&preauthorized=true`
       : options.authKey;
     await writeFile(keyFile, key, { mode: 0o600 });
