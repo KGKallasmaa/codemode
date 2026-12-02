@@ -33,5 +33,11 @@ export default function tailnet(rl: CodemodePluginAPI) {
       description:
         "The control server to sign in to, for a self-hosted Headscale tailnet. Default: Tailscale's.",
     },
+    exitNode: {
+      type: "string",
+      required: false,
+      description:
+        "A device to send every non-tailnet host through, such as a phone running as an exit node, so the internet sees its address. Default: none, and only tailnet devices are reachable.",
+    },
   });
 }

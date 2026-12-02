@@ -10,7 +10,9 @@
  *     `Host`, returns status, headers and body, and follows no redirect;
  *   - only tailnet devices are reached: a name is looked up among the
  *     tailnet's devices, and anything else is refused before any dial;
- *   - a node starts only in a folder no other user may enter.
+ *   - a node starts only in a folder no other user may enter;
+ *   - with an exit node, plain http is allowed to tailnet devices only:
+ *     the rest crosses the internet past the exit node.
  */
 
 import assert from "node:assert/strict";
@@ -24,7 +26,10 @@ import { fetchOver } from "../src/fetch.js";
 import {
   assertPrivateDir,
   deviceAddress,
+  exitNodeArgs,
   isTailnetAddress,
+  isTailnetHost,
+  tailscale,
   upArgs,
 } from "../src/index.js";
 import { dial, LocalApiError, status } from "../src/localapi.js";
@@ -270,5 +275,43 @@ describe("signing in", () => {
     assert.ok(args.includes("--login-server=https://headscale.example.com"));
     // A pre-tagged auth key carries its tags; asking again is refused by Headscale.
     assert.ok(!args.some((a) => a.startsWith("--advertise-tags")));
+  });
+});
+
+describe("an exit node", () => {
+  const programs = { tailscaled: "/nonexistent", tailscale: "/nonexistent" };
+  const base = { authKey: "tskey-auth-x", tags: ["tag:vex-agent"], programs };
+
+  it("is chosen with tailscale set, once the node has joined", () => {
+    assert.deepEqual(exitNodeArgs("/n/s.sock", "gils-phone"), [
+      "--socket=/n/s.sock",
+      "set",
+      "--exit-node=gils-phone",
+    ]);
+  });
+
+  it("knows a tailnet host by address, device name or MagicDNS suffix", () => {
+    assert.ok(isTailnetHost(STATUS, "100.101.2.2"));
+    assert.ok(isTailnetHost(STATUS, "[fd7a:115c:a1e0::2]"));
+    assert.ok(isTailnetHost(STATUS, "orders-db"));
+    assert.ok(isTailnetHost(STATUS, "new-device.tail1234.ts.net"));
+    assert.ok(!isTailnetHost(STATUS, "example.com"));
+    assert.ok(!isTailnetHost(STATUS, "tail1234.ts.net.evil.example"));
+    assert.ok(!isTailnetHost(undefined, "orders-db"));
+  });
+
+  it("leaves plain http allowed to tailnet devices only", () => {
+    const network = tailscale({
+      ...base,
+      dir: join(dir, "exit-a"),
+      exitNode: "gils-phone",
+    });
+    assert.equal(network.secures?.(new URL("http://example.com/")), false);
+    assert.equal(network.secures?.(new URL("http://100.101.2.2:3000/")), true);
+  });
+
+  it("without one, every host the network reaches is a device", () => {
+    const network = tailscale({ ...base, dir: join(dir, "exit-b") });
+    assert.equal(network.secures?.(new URL("http://orders-db:3000/")), true);
   });
 });

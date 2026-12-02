@@ -14,11 +14,19 @@
  * connections go through that socket, so no other user on the machine can
  * use the node. A folder that others can enter refuses to start a node.
  *
- * The network reaches tailnet devices only: a host is dialed once it is
- * found to be a device of the tailnet, by its MagicDNS name or one of its
- * Tailscale addresses. Everything it carries is therefore encrypted end to
- * end by Tailscale, which is why plain http through it is allowed
- * (`secures`).
+ * Without an exit node the network reaches tailnet devices only: a host
+ * is dialed once it is found to be a device of the tailnet, by its
+ * MagicDNS name or one of its Tailscale addresses. Everything it carries is
+ * then encrypted end to end by Tailscale, which is why plain http to a
+ * device is allowed (`secures`).
+ *
+ * With an exit node (`exitNode`), every other host is reached through that
+ * device, so the internet sees the exit node's address, a phone's mobile
+ * connection for one. The node resolves those names itself, through the
+ * exit node's DNS where it offers one. Past the exit node the traffic is
+ * ordinary internet, so plain http to such a host stays refused. What the
+ * exit node may reach is the tailnet's to say: `autogroup:internet` leaves
+ * out the exit node's own local network.
  */
 
 import { type ChildProcess, spawn } from "node:child_process";
@@ -131,6 +139,13 @@ export interface TailscaleOptions {
    * a self-hosted Headscale, such as `https://headscale.example.com`.
    */
   controlUrl?: string;
+  /**
+   * A device of the tailnet to send every non-tailnet host through, by its
+   * name or Tailscale address. The tailnet must approve it as an exit node
+   * and let `tags` use it (`autogroup:internet`). Default: none, and only
+   * tailnet devices are reachable.
+   */
+  exitNode?: string;
   /** Where `tailscaled` and `tailscale` are, or what installs them. */
   programs: TailscalePrograms | (() => Promise<TailscalePrograms>);
   /** Stop the node after this long without a call or an open connection. Default: 5 minutes. */
@@ -208,6 +223,35 @@ export function deviceAddress(
   return undefined;
 }
 
+/**
+ * Whether `host` is a device of the tailnet as the node last saw it: a
+ * Tailscale address, a device's name, or a name under the tailnet's
+ * MagicDNS suffix. A name the node has not seen yet is not.
+ */
+export function isTailnetHost(
+  nodeStatus: NodeStatus | undefined,
+  host: string,
+): boolean {
+  const wanted = host
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.$/, "");
+  if (isTailnetAddress(wanted)) return true;
+  if (!nodeStatus) return false;
+  if (deviceAddress(nodeStatus, wanted) !== undefined) return true;
+  const suffix = (
+    nodeStatus.CurrentTailnet?.MagicDNSSuffix ??
+    nodeStatus.MagicDNSSuffix ??
+    ""
+  ).toLowerCase();
+  return suffix !== "" && wanted.endsWith(`.${suffix}`);
+}
+
+/** Sends every non-tailnet host through `exitNode`. */
+export function exitNodeArgs(socketPath: string, exitNode: string): string[] {
+  return [`--socket=${socketPath}`, "set", `--exit-node=${exitNode}`];
+}
+
 /** Whether the secret is a Tailscale OAuth client's, not an auth key. */
 function isOAuthSecret(secret: string): boolean {
   return secret.startsWith("tskey-client-");
@@ -259,6 +303,7 @@ export function tailscale(options: TailscaleOptions): TailscaleNetwork {
   let daemon: ChildProcess | undefined;
   let starting: Promise<void> | undefined;
   let lastStatus: NodeStatus | undefined;
+  let lastExitError = "";
   let open = 0;
   let lastUsed = 0;
   let idleTimer: ReturnType<typeof setInterval> | undefined;
@@ -364,6 +409,21 @@ export function tailscale(options: TailscaleOptions): TailscaleNetwork {
       const s = await status(socketPath);
       return s.BackendState === "Running" ? s : undefined;
     });
+    // Set once the node has joined: a name resolves only against the
+    // tailnet's device list, which a node signing in does not have yet.
+    if (options.exitNode) {
+      const exit = options.exitNode;
+      const set = await waitFor("choosing the exit node", async () => {
+        const result = await run(cli, exitNodeArgs(socketPath, exit));
+        if (result.code === 0) return result;
+        lastExitError = result.output.trim();
+        return undefined;
+      }).catch(() => undefined);
+      if (!set)
+        throw new NetworkRefused(
+          `Tailscale (${name}) could not use ${exit} as its exit node: ${lastExitError || "no answer"}. The device must be online, approved as an exit node, and the tailnet's access rules must let ${options.tags.join(", ")} use it (autogroup:internet).`,
+        );
+    }
     watchIdle();
   }
 
@@ -433,14 +493,27 @@ export function tailscale(options: TailscaleOptions): TailscaleNetwork {
     return address;
   }
 
+  /**
+   * What is dialed for `host`: a tailnet device's address, or with an exit
+   * node any other host as it is, for the node to resolve and send
+   * through that device.
+   */
+  async function targetOf(host: string): Promise<string> {
+    if (isTailnetAddress(host)) {
+      await ensure();
+      return host;
+    }
+    if (!options.exitNode) return addressOf(host);
+    await ensure();
+    return deviceAddress(lastStatus ?? {}, host) ?? host;
+  }
+
   async function dialChecked(
     host: string,
     port: number,
     signal?: AbortSignal,
   ): Promise<Duplex> {
-    const address = isTailnetAddress(host)
-      ? (await ensure(), host)
-      : await addressOf(host);
+    const address = await targetOf(host);
     let stream: Duplex;
     try {
       stream = await localDial(socketPath, address, port, signal);
@@ -448,7 +521,9 @@ export function tailscale(options: TailscaleOptions): TailscaleNetwork {
       const detail =
         error instanceof LocalApiError ? error.message : String(error);
       throw new NetworkRefused(
-        `Tailscale (${name}): ${host}:${port} is not reachable (${detail}). Check that the tailnet's access rules let ${options.tags.join(", ")} reach that port, and that the device is online.`,
+        address === host && options.exitNode && !isTailnetAddress(host)
+          ? `Tailscale (${name}): ${host}:${port} is not reachable through the exit node ${options.exitNode} (${detail}). Check that it is online and still running as an exit node.`
+          : `Tailscale (${name}): ${host}:${port} is not reachable (${detail}). Check that the tailnet's access rules let ${options.tags.join(", ")} reach that port, and that the device is online.`,
       );
     }
     open++;
@@ -463,14 +538,14 @@ export function tailscale(options: TailscaleOptions): TailscaleNetwork {
   const dial: Dial = (host, port, signal) => dialChecked(host, port, signal);
 
   return {
-    fetch: fetchOver(dial, async (host) =>
-      isTailnetAddress(host) ? host : addressOf(host),
-    ),
+    fetch: fetchOver(dial, targetOf),
     dial: (host: string, port: number, dialOptions?: DialOptions) =>
       dialChecked(host, port, dialOptions?.signal),
-    // Every host this network reaches is a device of the tailnet, which
-    // Tailscale encrypts to end to end; anything else it refuses to dial.
-    secures: () => true,
+    // Without an exit node every host reached is a device of the tailnet,
+    // which Tailscale encrypts to end to end. With one, only those are:
+    // the rest travels the internet past the exit node.
+    secures: (url: URL) =>
+      !options.exitNode || isTailnetHost(lastStatus, url.hostname),
     close: stop,
     get running() {
       return daemon !== undefined && daemon.exitCode === null;

@@ -13,6 +13,7 @@
 
 import { Agent as HttpAgent, request as httpRequest } from "node:http";
 import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
+import { isIP } from "node:net";
 import type { Duplex } from "node:stream";
 import { connect as tlsConnect } from "node:tls";
 
@@ -96,9 +97,12 @@ export function fetchOver(
     if (secure) {
       const raw = stream;
       stream = await new Promise<Duplex>((done, fail) => {
+        const name = url.hostname.replace(/^\[|\]$/g, "");
+        // SNI carries names only; a certificate for an address is still
+        // checked against it.
         const tls = tlsConnect({
           socket: raw,
-          servername: url.hostname,
+          ...(isIP(name) ? { host: name } : { servername: name }),
           ALPNProtocols: ["http/1.1"],
         });
         tls.once("secureConnect", () => done(tls));
