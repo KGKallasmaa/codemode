@@ -194,7 +194,10 @@ describe("lintPackage", () => {
 
   it("reads every base URL a credential's targets can be, a function of the config included", async () => {
     assert.ok(httpsBase("https://x.example/", "a").startsWith("https://"));
-    assert.throws(() => httpsBase("http://x.example/", "a"));
+    // An http URL only ever comes from a connection's config, never from
+    // the plugin's source, and the transport refuses to send it unless the
+    // connection's network secures the hop: the builder adds no http.
+    assert.equal(httpsBase("http://x.example/", "a"), "http://x.example/a");
     assert.deepEqual(CODEMODE_URL_BUILDERS, { httpsBase: "https://*" });
     const credential = (targets: string, before = "") =>
       `import { staticCredential, httpsBase, credentialJson } from "@shiftlabs/codemode";\n${before}\nconst credential = staticCredential({ id: "orders", auth: { kind: "bearer" }, local: { secret: "apiKey" }, targets: ${targets} });\nexport default function orders(rl) { rl.setName("orders"); rl.setCredential(credential); rl.registerAction("order.list", { access: "read", description: "List.", inputSchema: { type: "object", properties: {}, additionalProperties: false }, execute: (i, ctx) => credentialJson(ctx, credential, "orders", { target: "api", path: "o" }) }); }\n`;

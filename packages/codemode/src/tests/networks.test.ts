@@ -10,9 +10,9 @@
  *     the global one;
  *   - a name the host did not configure refuses the call before anything
  *     reaches any network;
- *   - plain http is sent only through a network that secures the hop to
- *     that host: refused on the internet and wherever `secures` says no,
- *     before any byte leaves;
+ *   - plain http is sent only to this machine or through a network that
+ *     secures the hop to that host: refused on the internet and wherever
+ *     `secures` says no, before any byte leaves;
  *   - a host that signs requests itself hears which network the call's
  *     connection names.
  */
@@ -199,6 +199,21 @@ describe("plain http", () => {
       const out = await rl.execute("return await probe.get()");
       assert.match(out.error ?? "", /Plain http is sent only through a network/);
       assert.deepEqual(global, []);
+    } finally {
+      rl.dispose();
+    }
+  });
+
+  it("is sent to this machine, where it never leaves it", async () => {
+    const global = refuseGlobalFetch();
+    const rl = Codemode.create({
+      plugins: [probe],
+      connections: [connection("http://127.0.0.1:8931/")],
+    });
+    try {
+      const out = await rl.execute("return await probe.get()");
+      assert.equal(out.error, undefined);
+      assert.deepEqual(global, ["http://127.0.0.1:8931/api/items"]);
     } finally {
       rl.dispose();
     }

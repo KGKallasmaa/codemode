@@ -262,11 +262,10 @@ describe("config-derived hosts", () => {
     );
   });
 
-  it("httpsBase refuses anything but a plain HTTPS URL, as invalid_credentials", () => {
+  it("httpsBase refuses anything but a plain http(s) URL, as invalid_credentials", () => {
     for (const value of [
       undefined,
       "",
-      "http://example.com",
       "example.com",
       "https://user:pass@example.com",
       "https://example.com/?q=1",
@@ -277,6 +276,15 @@ describe("config-derived hosts", () => {
       assert.throws(() => httpsBase(value, "api/"), {
         code: "invalid_credentials",
       });
+  });
+
+  it("httpsBase keeps an http URL from config: the transport decides whether it is sent", () => {
+    // Plain http is refused when sent, unless the request stays on this
+    // machine or the connection's network secures the hop (networks.test.ts).
+    assert.equal(
+      httpsBase("http://grafana.tailnet.ts.net:3000", "api/"),
+      "http://grafana.tailnet.ts.net:3000/api/",
+    );
   });
 
   it("hostLabel accepts one DNS label and nothing that could change the host", () => {

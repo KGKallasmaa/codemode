@@ -1,6 +1,7 @@
 import { createHmac, randomUUID } from "node:crypto";
 import { Check } from "typebox/value";
 import { AuthError } from "../auth/errors.js";
+import { isLoopbackHost } from "../auth/token.js";
 import {
   acquireOAuth2ClientToken,
   acquireOAuth2JwtToken,
@@ -1163,8 +1164,9 @@ export class CredentialTransport {
 }
 
 /**
- * `fetch`, refusing a plain http request unless the network it goes
- * through secures the connection to that host. Every request the
+ * `fetch`, refusing a plain http request unless it stays on this machine
+ * (a loopback host, as OAuth endpoints are allowed) or the network it
+ * goes through secures the connection to that host. Every request the
  * transport sends, a token's, a login's or a resource's, goes through
  * this one function, so no path sends a credential in the clear.
  */
@@ -1177,7 +1179,11 @@ function plainHttpOnlyWhereSecured(
     const url = new URL(
       input instanceof Request ? input.url : input.toString(),
     );
-    if (url.protocol === "http:" && secures?.(url) !== true)
+    if (
+      url.protocol === "http:" &&
+      !isLoopbackHost(url.hostname) &&
+      secures?.(url) !== true
+    )
       return Promise.reject(new AuthError("insecure_transport"));
     return fetch(input, init);
   };

@@ -96,6 +96,8 @@ export const CODEMODE_ACTION_BUILDERS: Readonly<
  * makes, `*` standing for what the call is given. A test holds each entry
  * to the builder's behavior.
  */
+// `httpsBase` passes an http URL from config through as it is; that is
+// the transport's to refuse (`insecure_transport`), not the source's.
 export const CODEMODE_URL_BUILDERS: Readonly<Record<string, string>> = {
   httpsBase: "https://*",
 };
