@@ -1,0 +1,244 @@
+/**
+ * PostgreSQL, through the network the connection names.
+ *
+ * Every call opens its own connection with `ctx.network.dial`, so a host
+ * that sends this plugin's traffic through a private network (a tailnet)
+ * reaches a database only there, and one on the internet otherwise. The
+ * connection is closed when the call ends, or when the run that made it
+ * stops.
+ *
+ * `query` runs in a read-only transaction: the database itself refuses a
+ * write, whatever the SQL says. `execute` is the one that may change
+ * data, and says so.
+ */
+
+import { Duplex } from "node:stream";
+import type {
+  ActionContext,
+  CodemodePluginAPI,
+  Network,
+} from "@shiftlabs/codemode";
+import pg from "pg";
+import * as t from "typebox";
+
+/** A socket `pg` opens by calling `connect(port, host)`, dialed through a network. */
+class DialedSocket extends Duplex {
+  private inner: Duplex | undefined;
+
+  constructor(
+    private readonly network: Network,
+    private readonly signal?: AbortSignal,
+  ) {
+    super();
+  }
+
+  connect(port: number, host: string): this {
+    this.network
+      .dial(host, port, { signal: this.signal })
+      .then((inner) => {
+        this.inner = inner;
+        inner.on("data", (chunk) => {
+          if (!this.push(chunk)) inner.pause();
+        });
+        inner.once("end", () => this.push(null));
+        inner.once("error", (error) => this.destroy(error));
+        inner.once("close", () => this.destroy());
+        this.emit("connect");
+      })
+      .catch((error) => this.destroy(error));
+    return this;
+  }
+
+  override _read(): void {
+    this.inner?.resume();
+  }
+
+  override _write(
+    chunk: Buffer,
+    encoding: BufferEncoding,
+    callback: (error?: Error | null) => void,
+  ): void {
+    if (!this.inner) callback(new Error("not connected"));
+    else this.inner.write(chunk, encoding, callback);
+  }
+
+  override _final(callback: (error?: Error | null) => void): void {
+    if (this.inner) this.inner.end(callback);
+    else callback();
+  }
+
+  override _destroy(
+    error: Error | null,
+    callback: (error?: Error | null) => void,
+  ): void {
+    this.inner?.destroy();
+    callback(error);
+  }
+
+  setNoDelay(): this {
+    return this;
+  }
+  setKeepAlive(): this {
+    return this;
+  }
+  ref(): this {
+    return this;
+  }
+  unref(): this {
+    return this;
+  }
+}
+
+/** Rows a call hands back at most; past it the answer says it was cut. */
+const MAX_ROWS = 1000;
+
+interface Config {
+  host?: unknown;
+  port?: unknown;
+  database?: unknown;
+  user?: unknown;
+  password?: unknown;
+  ssl?: unknown;
+}
+
+async function withClient<T>(
+  ctx: ActionContext,
+  use: (client: pg.Client) => Promise<T>,
+): Promise<T> {
+  const config = ctx.connection.config as Config;
+  if (typeof config.host !== "string" || !config.host)
+    throw new Error("postgres: the connection names no host");
+  if (!ctx.network)
+    throw new Error("postgres: this host gives calls no network");
+  const network = ctx.network;
+  const client = new pg.Client({
+    host: config.host,
+    port: Number(config.port ?? 5432),
+    database: typeof config.database === "string" ? config.database : undefined,
+    user: typeof config.user === "string" ? config.user : undefined,
+    password: typeof config.password === "string" ? config.password : undefined,
+    ssl:
+      config.ssl === true || config.ssl === "true"
+        ? { rejectUnauthorized: true }
+        : false,
+    stream: () =>
+      new DialedSocket(
+        network,
+        ctx.signal,
+      ) as unknown as import("node:net").Socket,
+    connectionTimeoutMillis: 30_000,
+    statement_timeout: 60_000,
+  });
+  const stop = () => void client.end().catch(() => {});
+  ctx.signal?.addEventListener("abort", stop, { once: true });
+  try {
+    await client.connect();
+    return await use(client);
+  } finally {
+    ctx.signal?.removeEventListener("abort", stop);
+    await client.end().catch(() => {});
+  }
+}
+
+function answer(result: pg.QueryResult) {
+  const rows = result.rows ?? [];
+  return {
+    columns: (result.fields ?? []).map((field) => field.name),
+    rows: rows.slice(0, MAX_ROWS),
+    rowCount: result.rowCount ?? rows.length,
+    ...(rows.length > MAX_ROWS
+      ? { truncated: `first ${MAX_ROWS} of ${rows.length} rows` }
+      : {}),
+  };
+}
+
+const Statement = t.Object(
+  {
+    sql: t.String({
+      description: "One SQL statement. Use $1, $2… for values.",
+    }),
+    params: t.Optional(
+      t.Array(t.Unknown(), { description: "The values for $1, $2…" }),
+    ),
+  },
+  { additionalProperties: false },
+);
+
+export default function postgres(rl: CodemodePluginAPI) {
+  rl.setName("postgres");
+  rl.setVersion("0.1.0");
+  rl.setConnectionSchema({
+    host: {
+      type: "string",
+      required: true,
+      description: "The database server's name or address",
+    },
+    port: { type: "number", required: false, description: "Default: 5432" },
+    database: {
+      type: "string",
+      required: true,
+      description: "The database to connect to",
+    },
+    user: {
+      type: "string",
+      required: true,
+      description: "The user to connect as",
+    },
+    password: {
+      type: "string",
+      required: true,
+      description: "The user's password",
+    },
+    ssl: {
+      type: "boolean",
+      required: false,
+      description: "Require TLS. A tailnet already encrypts the connection.",
+    },
+  });
+
+  rl.registerAction("tables", {
+    access: "read",
+    description:
+      "List the tables and views the user can see, with their schema.",
+    inputSchema: t.Object({}, { additionalProperties: false }),
+    execute: (_input, ctx) =>
+      withClient(ctx, async (client) =>
+        answer(
+          await client.query(
+            `SELECT table_schema AS schema, table_name AS name, table_type AS type
+               FROM information_schema.tables
+              WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
+              ORDER BY 1, 2`,
+          ),
+        ),
+      ),
+  });
+
+  rl.registerAction("query", {
+    access: "read",
+    description:
+      "Run one read-only statement and answer its rows. It runs in a read-only transaction, so the database refuses any write.",
+    inputSchema: Statement,
+    execute: (input, ctx) =>
+      withClient(ctx, async (client) => {
+        await client.query("BEGIN READ ONLY");
+        try {
+          return answer(await client.query(input.sql, input.params ?? []));
+        } finally {
+          await client.query("ROLLBACK").catch(() => {});
+        }
+      }),
+  });
+
+  rl.registerAction("execute", {
+    access: "write",
+    hints: { destructive: true },
+    description:
+      "Run one statement that may change data, and answer its rows and row count.",
+    inputSchema: Statement,
+    execute: (input, ctx) =>
+      withClient(ctx, async (client) =>
+        answer(await client.query(input.sql, input.params ?? [])),
+      ),
+  });
+}

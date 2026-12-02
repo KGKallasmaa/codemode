@@ -31,10 +31,21 @@ import { dial, LocalApiError, status } from "../src/localapi.js";
 const STATUS = {
   BackendState: "Running",
   CurrentTailnet: { MagicDNSSuffix: "tail1234.ts.net" },
-  Self: { DNSName: "vex-orders.tail1234.ts.net.", TailscaleIPs: ["100.101.1.1", "fd7a:115c:a1e0::1"] },
+  Self: {
+    DNSName: "vex-orders.tail1234.ts.net.",
+    TailscaleIPs: ["100.101.1.1", "fd7a:115c:a1e0::1"],
+  },
   Peer: {
-    k1: { DNSName: "orders-db.tail1234.ts.net.", TailscaleIPs: ["100.101.2.2", "fd7a:115c:a1e0::2"], Online: true },
-    k2: { DNSName: "ops-grafana.tail1234.ts.net.", TailscaleIPs: ["100.101.3.3"], Online: true },
+    k1: {
+      DNSName: "orders-db.tail1234.ts.net.",
+      TailscaleIPs: ["100.101.2.2", "fd7a:115c:a1e0::2"],
+      Online: true,
+    },
+    k2: {
+      DNSName: "ops-grafana.tail1234.ts.net.",
+      TailscaleIPs: ["100.101.3.3"],
+      Online: true,
+    },
   },
 };
 
@@ -83,11 +94,15 @@ before(async () => {
     const port = String(req.headers["dial-port"]);
     dials.push({ host, port });
     if (req.headers.upgrade !== "ts-dial" || host === "100.99.99.99") {
-      socket.end("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 15\r\n\r\nno route to it\n");
+      socket.end(
+        "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 15\r\n\r\nno route to it\n",
+      );
       return;
     }
     const upstream = connect(targetPort, "127.0.0.1", () => {
-      socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: ts-dial\r\nConnection: upgrade\r\n\r\n");
+      socket.write(
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: ts-dial\r\nConnection: upgrade\r\n\r\n",
+      );
       upstream.pipe(socket);
       socket.pipe(upstream);
     });
@@ -110,7 +125,9 @@ describe("the LocalAPI", () => {
   it("dials by upgrading to ts-dial, and the socket carries the stream", async () => {
     const stream = await dial(socketPath, "100.101.2.2", 5432);
     assert.deepEqual(dials.at(-1), { host: "100.101.2.2", port: "5432" });
-    stream.write("GET /direct HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+    stream.write(
+      "GET /direct HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+    );
     const text = await new Promise<string>((r) => {
       let all = "";
       stream.on("data", (d) => (all += d));
@@ -120,32 +137,52 @@ describe("the LocalAPI", () => {
   });
 
   it("reports a refused dial with the node's words", async () => {
-    await assert.rejects(dial(socketPath, "100.99.99.99", 1), (e) => e instanceof LocalApiError && e.status === 502 && /no route/.test(e.message));
+    await assert.rejects(
+      dial(socketPath, "100.99.99.99", 1),
+      (e) =>
+        e instanceof LocalApiError &&
+        e.status === 502 &&
+        /no route/.test(e.message),
+    );
   });
 });
 
 describe("fetch over dialed streams", () => {
   const fetch = fetchOver(
     (host, port, signal) => dial(socketPath, host, port, signal),
-    async (host) => deviceAddress(STATUS, host) ?? Promise.reject(new Error(`${host} is not a device`)),
+    async (host) =>
+      deviceAddress(STATUS, host) ??
+      Promise.reject(new Error(`${host} is not a device`)),
   );
 
   it("sends method, path, body and the URL's own host", async () => {
-    const res = await fetch("http://ops-grafana.tail1234.ts.net:3000/api/search?q=1", {
-      method: "POST",
-      body: Buffer.from("hello"),
-      headers: { "x-test": "1" },
-    });
+    const res = await fetch(
+      "http://ops-grafana.tail1234.ts.net:3000/api/search?q=1",
+      {
+        method: "POST",
+        body: Buffer.from("hello"),
+        headers: { "x-test": "1" },
+      },
+    );
     assert.equal(res.status, 200);
-    assert.deepEqual(await res.json(), { method: "POST", url: "/api/search?q=1", body: "hello" });
+    assert.deepEqual(await res.json(), {
+      method: "POST",
+      url: "/api/search?q=1",
+      body: "hello",
+    });
     assert.equal(seenHosts.at(-1), "ops-grafana.tail1234.ts.net:3000");
     assert.deepEqual(dials.at(-1), { host: "100.101.3.3", port: "3000" });
   });
 
   it("answers a redirect as it is when asked, and fails it otherwise", async () => {
-    const manual = await fetch("http://ops-grafana:3000/moved", { redirect: "manual" });
+    const manual = await fetch("http://ops-grafana:3000/moved", {
+      redirect: "manual",
+    });
     assert.equal(manual.status, 302);
-    await assert.rejects(fetch("http://ops-grafana:3000/moved"), /redirect, which is not followed/);
+    await assert.rejects(
+      fetch("http://ops-grafana:3000/moved"),
+      /redirect, which is not followed/,
+    );
   });
 
   it("refuses a host that is not a device before dialing", async () => {
@@ -157,14 +194,29 @@ describe("fetch over dialed streams", () => {
 
 describe("which hosts are the tailnet's", () => {
   it("knows Tailscale's address ranges", () => {
-    for (const yes of ["100.64.0.1", "100.127.255.254", "fd7a:115c:a1e0::5"]) assert.ok(isTailnetAddress(yes), yes);
-    for (const no of ["100.63.255.255", "100.128.0.1", "10.0.0.1", "127.0.0.1", "169.254.169.254", "fd00::1", "example.com"])
+    for (const yes of ["100.64.0.1", "100.127.255.254", "fd7a:115c:a1e0::5"])
+      assert.ok(isTailnetAddress(yes), yes);
+    for (const no of [
+      "100.63.255.255",
+      "100.128.0.1",
+      "10.0.0.1",
+      "127.0.0.1",
+      "169.254.169.254",
+      "fd00::1",
+      "example.com",
+    ])
       assert.ok(!isTailnetAddress(no), no);
   });
 
   it("finds a device by MagicDNS name, short name or address, and nothing else", () => {
-    assert.equal(deviceAddress(STATUS, "orders-db.tail1234.ts.net"), "100.101.2.2");
-    assert.equal(deviceAddress(STATUS, "orders-db.tail1234.ts.net."), "100.101.2.2");
+    assert.equal(
+      deviceAddress(STATUS, "orders-db.tail1234.ts.net"),
+      "100.101.2.2",
+    );
+    assert.equal(
+      deviceAddress(STATUS, "orders-db.tail1234.ts.net."),
+      "100.101.2.2",
+    );
     assert.equal(deviceAddress(STATUS, "ORDERS-DB"), "100.101.2.2");
     assert.equal(deviceAddress(STATUS, "100.101.3.3"), "100.101.3.3");
     assert.equal(deviceAddress(STATUS, "10.0.0.5"), undefined);
@@ -183,6 +235,9 @@ describe("the node's folder", () => {
     const shared = join(dir, "shared");
     assertPrivateDir(shared);
     chmodSync(shared, 0o755);
-    assert.throws(() => assertPrivateDir(shared), /other users on this machine could enter it/);
+    assert.throws(
+      () => assertPrivateDir(shared),
+      /other users on this machine could enter it/,
+    );
   });
 });

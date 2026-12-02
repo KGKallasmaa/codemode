@@ -36,7 +36,9 @@ function agentOver(stream: Duplex, secure: boolean): HttpAgent {
   return agent;
 }
 
-async function bodyOf(init: RequestInit | undefined): Promise<Buffer | undefined> {
+async function bodyOf(
+  init: RequestInit | undefined,
+): Promise<Buffer | undefined> {
   const body = init?.body;
   if (body === undefined || body === null) return undefined;
   if (typeof body === "string") return Buffer.from(body);
@@ -52,7 +54,8 @@ async function bodyOf(init: RequestInit | undefined): Promise<Buffer | undefined
 
 function headersOf(init: RequestInit | undefined, request?: Request): Headers {
   const headers = new Headers(request?.headers);
-  for (const [name, value] of new Headers(init?.headers)) headers.set(name, value);
+  for (const [name, value] of new Headers(init?.headers))
+    headers.set(name, value);
   return headers;
 }
 
@@ -71,7 +74,9 @@ export function fetchOver(
     const request = input instanceof Request ? input : undefined;
     const url = new URL(request ? request.url : input.toString());
     if (url.protocol !== "http:" && url.protocol !== "https:")
-      throw new TypeError(`fetch over a dialed network takes http and https, not ${url.protocol}`);
+      throw new TypeError(
+        `fetch over a dialed network takes http and https, not ${url.protocol}`,
+      );
     const secure = url.protocol === "https:";
     const port = Number(url.port || (secure ? 443 : 80));
     const signal = init?.signal ?? request?.signal ?? undefined;
@@ -79,7 +84,9 @@ export function fetchOver(
     const redirect = init?.redirect ?? request?.redirect ?? "follow";
     const body =
       (await bodyOf(init)) ??
-      (request && request.body ? Buffer.from(await request.arrayBuffer()) : undefined);
+      (request && request.body
+        ? Buffer.from(await request.arrayBuffer())
+        : undefined);
     const headers = headersOf(init, request);
     if (body && !headers.has("content-length"))
       headers.set("content-length", String(body.length));
@@ -89,7 +96,11 @@ export function fetchOver(
     if (secure) {
       const raw = stream;
       stream = await new Promise<Duplex>((done, fail) => {
-        const tls = tlsConnect({ socket: raw, servername: url.hostname, ALPNProtocols: ["http/1.1"] });
+        const tls = tlsConnect({
+          socket: raw,
+          servername: url.hostname,
+          ALPNProtocols: ["http/1.1"],
+        });
         tls.once("secureConnect", () => done(tls));
         tls.once("error", fail);
       });
@@ -118,15 +129,22 @@ export function fetchOver(
           if (status >= 300 && status < 400 && redirect !== "manual") {
             res.resume();
             stream.destroy();
-            fail(new TypeError(`${url.origin} answered a redirect, which is not followed`));
+            fail(
+              new TypeError(
+                `${url.origin} answered a redirect, which is not followed`,
+              ),
+            );
             return;
           }
-          const nullBody = method === "HEAD" || [101, 204, 205, 304].includes(status);
+          const nullBody =
+            method === "HEAD" || [101, 204, 205, 304].includes(status);
           const readable = nullBody
             ? null
             : new ReadableStream<Uint8Array>({
                 start(controller) {
-                  res.on("data", (chunk: Buffer) => controller.enqueue(new Uint8Array(chunk)));
+                  res.on("data", (chunk: Buffer) =>
+                    controller.enqueue(new Uint8Array(chunk)),
+                  );
                   res.once("end", () => {
                     controller.close();
                     stream.destroy();

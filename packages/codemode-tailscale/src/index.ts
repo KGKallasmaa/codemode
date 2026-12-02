@@ -21,7 +21,7 @@
  * (`secures`).
  */
 
-import { spawn, type ChildProcess } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { mkdirSync, statSync } from "node:fs";
 import { rm, writeFile } from "node:fs/promises";
 import { BlockList, isIP } from "node:net";
@@ -35,8 +35,8 @@ import type {
 } from "@shiftlabs/codemode";
 import { type Dial, fetchOver } from "./fetch.js";
 import {
-  dial as localDial,
   LocalApiError,
+  dial as localDial,
   logout,
   type NodeStatus,
   status,
@@ -71,7 +71,9 @@ function declaration(program: "tailscaled" | "tailscale") {
           format: "tar.gz" as const,
           path: `tailscale_${VERSION}_${a.arch}/${program}`,
           providers: [
-            { url: `https://pkgs.tailscale.com/stable/tailscale_${VERSION}_${a.arch}.tgz` },
+            {
+              url: `https://pkgs.tailscale.com/stable/tailscale_${VERSION}_${a.arch}.tgz`,
+            },
           ],
         },
       ]),
@@ -94,7 +96,10 @@ export async function installTailscale(
   manager: BinaryManager,
 ): Promise<TailscalePrograms> {
   return {
-    tailscaled: await manager.install("tailscaled", TAILSCALE_BINARIES.tailscaled),
+    tailscaled: await manager.install(
+      "tailscaled",
+      TAILSCALE_BINARIES.tailscaled,
+    ),
     tailscale: await manager.install("tailscale", TAILSCALE_BINARIES.tailscale),
   };
 }
@@ -160,8 +165,7 @@ export function assertPrivateDir(dir: string): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const info = statSync(dir);
   const uid = process.getuid?.();
-  if (!info.isDirectory())
-    throw new Error(`Tailscale: ${dir} is not a folder`);
+  if (!info.isDirectory()) throw new Error(`Tailscale: ${dir} is not a folder`);
   if ((info.mode & 0o077) !== 0 || (uid !== undefined && info.uid !== uid))
     throw new Error(
       `Tailscale refuses to start a node in ${dir}: other users on this machine could enter it and use the node. It must be mode 0700 and owned by this user.`,
@@ -169,19 +173,30 @@ export function assertPrivateDir(dir: string): void {
 }
 
 /** The device a host names, by MagicDNS name, short name or address. */
-export function deviceAddress(nodeStatus: NodeStatus, host: string): string | undefined {
+export function deviceAddress(
+  nodeStatus: NodeStatus,
+  host: string,
+): string | undefined {
   const wanted = host.toLowerCase().replace(/\.$/, "");
   if (isIP(wanted)) return isTailnetAddress(wanted) ? wanted : undefined;
   const suffix = (
-    nodeStatus.CurrentTailnet?.MagicDNSSuffix ?? nodeStatus.MagicDNSSuffix ?? ""
+    nodeStatus.CurrentTailnet?.MagicDNSSuffix ??
+    nodeStatus.MagicDNSSuffix ??
+    ""
   ).toLowerCase();
   const devices = [nodeStatus.Self, ...Object.values(nodeStatus.Peer ?? {})];
   for (const device of devices) {
     if (!device) continue;
     const full = (device.DNSName ?? "").toLowerCase().replace(/\.$/, "");
-    const short = suffix && full.endsWith(`.${suffix}`) ? full.slice(0, -suffix.length - 1) : full.split(".")[0];
+    const short =
+      suffix && full.endsWith(`.${suffix}`)
+        ? full.slice(0, -suffix.length - 1)
+        : full.split(".")[0];
     if (wanted === full || wanted === short) {
-      return (device.TailscaleIPs ?? []).find((ip) => isIP(ip) === 4) ?? device.TailscaleIPs?.[0];
+      return (
+        (device.TailscaleIPs ?? []).find((ip) => isIP(ip) === 4) ??
+        device.TailscaleIPs?.[0]
+      );
     }
   }
   return undefined;
@@ -193,7 +208,9 @@ export function tailscale(options: TailscaleOptions): TailscaleNetwork {
   const startTimeoutMs = options.startTimeoutMs ?? 60_000;
   const socketPath = join(options.dir, "tailscaled.sock");
   if (socketPath.length > MAX_SOCKET_PATH)
-    throw new Error(`Tailscale: the socket path ${socketPath} is too long for a Unix socket`);
+    throw new Error(
+      `Tailscale: the socket path ${socketPath} is too long for a Unix socket`,
+    );
 
   let daemon: ChildProcess | undefined;
   let starting: Promise<void> | undefined;
@@ -203,9 +220,14 @@ export function tailscale(options: TailscaleOptions): TailscaleNetwork {
   let idleTimer: ReturnType<typeof setInterval> | undefined;
 
   const programs = async () =>
-    typeof options.programs === "function" ? options.programs() : options.programs;
+    typeof options.programs === "function"
+      ? options.programs()
+      : options.programs;
 
-  async function waitFor<T>(what: string, probe: () => Promise<T | undefined>): Promise<T> {
+  async function waitFor<T>(
+    what: string,
+    probe: () => Promise<T | undefined>,
+  ): Promise<T> {
     const deadline = Date.now() + startTimeoutMs;
     let last: unknown;
     while (Date.now() < deadline) {
@@ -224,9 +246,15 @@ export function tailscale(options: TailscaleOptions): TailscaleNetwork {
     );
   }
 
-  async function run(program: string, args: string[]): Promise<{ code: number; output: string }> {
+  async function run(
+    program: string,
+    args: string[],
+  ): Promise<{ code: number; output: string }> {
     return new Promise((resolve, reject) => {
-      const child = spawn(program, args, { stdio: ["ignore", "pipe", "pipe"], env: cleanEnv() });
+      const child = spawn(program, args, {
+        stdio: ["ignore", "pipe", "pipe"],
+        env: cleanEnv(),
+      });
       let output = "";
       child.stdout?.on("data", (d) => (output += d));
       child.stderr?.on("data", (d) => (output += d));
@@ -249,7 +277,10 @@ export function tailscale(options: TailscaleOptions): TailscaleNetwork {
         "--port=0",
       ],
       // Its logs stay in the node's own folder, not under $HOME.
-      { stdio: ["ignore", "ignore", "pipe"], env: { ...cleanEnv(), TS_LOGS_DIR: join(options.dir, "logs") } },
+      {
+        stdio: ["ignore", "ignore", "pipe"],
+        env: { ...cleanEnv(), TS_LOGS_DIR: join(options.dir, "logs") },
+      },
     );
     let stderr = "";
     daemon.stderr?.on("data", (d) => {
@@ -364,13 +395,20 @@ export function tailscale(options: TailscaleOptions): TailscaleNetwork {
     return address;
   }
 
-  async function dialChecked(host: string, port: number, signal?: AbortSignal): Promise<Duplex> {
-    const address = isTailnetAddress(host) ? (await ensure(), host) : await addressOf(host);
+  async function dialChecked(
+    host: string,
+    port: number,
+    signal?: AbortSignal,
+  ): Promise<Duplex> {
+    const address = isTailnetAddress(host)
+      ? (await ensure(), host)
+      : await addressOf(host);
     let stream: Duplex;
     try {
       stream = await localDial(socketPath, address, port, signal);
     } catch (error) {
-      const detail = error instanceof LocalApiError ? error.message : String(error);
+      const detail =
+        error instanceof LocalApiError ? error.message : String(error);
       throw new Error(
         `Tailscale (${name}): ${host}:${port} is not reachable (${detail}). Check that the tailnet's access rules let ${options.tags.join(", ")} reach that port, and that the device is online.`,
       );
@@ -387,7 +425,9 @@ export function tailscale(options: TailscaleOptions): TailscaleNetwork {
   const dial: Dial = (host, port, signal) => dialChecked(host, port, signal);
 
   return {
-    fetch: fetchOver(dial, async (host) => (isTailnetAddress(host) ? host : addressOf(host))),
+    fetch: fetchOver(dial, async (host) =>
+      isTailnetAddress(host) ? host : addressOf(host),
+    ),
     dial: (host: string, port: number, dialOptions?: DialOptions) =>
       dialChecked(host, port, dialOptions?.signal),
     // Every host this network reaches is a device of the tailnet, which
