@@ -257,5 +257,14 @@ describe("signing in", () => {
     assert.ok(args.includes("--auth-key=file:/n/authkey"));
     assert.ok(args.includes("--advertise-tags=tag:vex-orders"));
     assert.ok(!args.some((a) => a.includes("tskey-")));
+    assert.ok(!args.some((a) => a.startsWith("--login-server")));
+  });
+
+  it("signs in to a self-hosted control server when the login names one", () => {
+    const args = upArgs("/n/s.sock", "/n/authkey", {
+      tags: ["tag:vex-orders"],
+      controlUrl: "https://headscale.example.com",
+    });
+    assert.ok(args.includes("--login-server=https://headscale.example.com"));
   });
 });

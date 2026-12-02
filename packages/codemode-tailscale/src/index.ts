@@ -126,6 +126,11 @@ export interface TailscaleOptions {
   tags: string[];
   /** The name the device takes on the tailnet. */
   hostname?: string;
+  /**
+   * The control server the node signs in to, when it is not Tailscale's:
+   * a self-hosted Headscale, such as `https://headscale.example.com`.
+   */
+  controlUrl?: string;
   /** Where `tailscaled` and `tailscale` are, or what installs them. */
   programs: TailscalePrograms | (() => Promise<TailscalePrograms>);
   /** Stop the node after this long without a call or an open connection. Default: 5 minutes. */
@@ -213,7 +218,7 @@ export function deviceAddress(
 export function upArgs(
   socketPath: string,
   keyFile: string,
-  options: Pick<TailscaleOptions, "tags" | "hostname">,
+  options: Pick<TailscaleOptions, "tags" | "hostname" | "controlUrl">,
 ): string[] {
   return [
     `--socket=${socketPath}`,
@@ -221,6 +226,7 @@ export function upArgs(
     `--auth-key=file:${keyFile}`,
     `--advertise-tags=${options.tags.join(",")}`,
     ...(options.hostname ? [`--hostname=${options.hostname}`] : []),
+    ...(options.controlUrl ? [`--login-server=${options.controlUrl}`] : []),
     "--shields-up",
     "--accept-dns=false",
     "--timeout=45s",

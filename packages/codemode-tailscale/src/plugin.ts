@@ -27,5 +27,11 @@ export default function tailnet(rl: CodemodePluginAPI) {
       required: false,
       description: "The device's name on the tailnet. Default: vex-<agent id>.",
     },
+    controlUrl: {
+      type: "string",
+      required: false,
+      description:
+        "The control server to sign in to, for a self-hosted Headscale tailnet. Default: Tailscale's.",
+    },
   });
 }
